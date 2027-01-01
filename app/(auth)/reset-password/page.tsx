@@ -1,0 +1,11 @@
+import type { Metadata } from "next";
+import { ResetPasswordForm } from "./reset-form";
+
+export const metadata: Metadata = {
+  title: "Atur Ulang Password",
+  description: "Buat password baru untuk akun Manymoney.",
+};
+
+export default function ResetPasswordPage() {
+  return <ResetPasswordForm />;
+}
