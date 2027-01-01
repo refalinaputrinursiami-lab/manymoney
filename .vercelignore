@@ -1,0 +1,6 @@
+.env*
+.tokens.env*
+.agents
+skills-lock.json
+rust/*/target
+/supabase

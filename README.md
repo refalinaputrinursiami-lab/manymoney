@@ -1,5 +1,7 @@
 # Manymoney
 
+🔗 **Live:** https://manymoney-xi.vercel.app
+
 Aplikasi web budgeting pribadi untuk mencatat pemasukan & pengeluaran, menyusun anggaran bulanan dan tahunan, serta melihat laporan keuangan otomatis — lengkap dengan grafik, ekspor CSV, dan cetak PDF.
 
 Dibangun dengan **Next.js 16 (App Router) + TypeScript + Tailwind CSS v4 + Supabase (Auth & Postgres) + Rust → WebAssembly**, dan siap di-deploy ke **Vercel**.
