@@ -12,7 +12,13 @@ import {
   tanggalHariIniWIB,
 } from "@/lib/format";
 import { siapkanGambarStruk } from "@/lib/gambar";
-import { parseStruk, parseTanggalStruk, tebakKategori } from "@/lib/struk";
+import {
+  parseStruk,
+  parseTanggalStruk,
+  tebakKategori,
+  type JenisPenyesuaianStruk,
+  type RincianStruk,
+} from "@/lib/struk";
 import { Toast, useNotif } from "@/components/toast";
 import {
   IconAlert,
@@ -33,11 +39,25 @@ type Props = {
 type BarisItem = {
   key: string;
   nama: string;
-  jumlah: string; // terformat, mis. "12.500"
+  jumlah: string; // terformat, mis. "12.500" (selalu positif; lihat `negatif`)
   category_id: string;
   dipilih: boolean;
   otomatis: boolean;
+  negatif?: boolean;
+  penyesuaian?: JenisPenyesuaianStruk;
 };
+
+function labelPenyesuaian(jenis: JenisPenyesuaianStruk): string {
+  if (jenis === "diskon") return "Diskon (mengurangi total)";
+  if (jenis === "pajak") return "Pajak";
+  if (jenis === "service") return "Service";
+  if (jenis === "biaya") return "Biaya tambahan";
+  return "Pembulatan";
+}
+
+function nilaiBaris(item: BarisItem): number {
+  return (item.negatif ? -1 : 1) * parseAngkaInput(item.jumlah);
+}
 
 type TesseractWorker = {
   recognize: (gambar: string) => Promise<{ data: { text: string; confidence?: number } }>;
@@ -146,6 +166,7 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
   const [sudahScan, setSudahScan] = useState(false);
   const [merchant, setMerchant] = useState("");
   const [totalStruk, setTotalStruk] = useState<number | null>(null);
+  const [rincianStruk, setRincianStruk] = useState<RincianStruk | null>(null);
   const [tanggal, setTanggal] = useState(hariIni);
   const [items, setItems] = useState<BarisItem[]>([]);
   const [menyimpan, setMenyimpan] = useState(false);
@@ -153,15 +174,39 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
 
   const terpilih = useMemo(() => items.filter((i) => i.dipilih), [items]);
   const totalTerpilih = useMemo(
-    () => terpilih.reduce((s, i) => s + parseAngkaInput(i.jumlah), 0),
+    () => terpilih.reduce((s, i) => s + nilaiBaris(i), 0),
     [terpilih]
   );
   const totalSemuaItem = useMemo(
-    () => items.reduce((s, i) => s + parseAngkaInput(i.jumlah), 0),
+    () => items.reduce((s, i) => s + nilaiBaris(i), 0),
     [items]
   );
   const selisihTotal =
     totalStruk !== null && totalStruk > 0 ? totalSemuaItem - totalStruk : null;
+  const rincianTeks = useMemo(() => {
+    if (!rincianStruk) return "";
+    const bagian: string[] = [];
+    if (rincianStruk.subtotal !== null) {
+      bagian.push(`Subtotal ${formatRupiah(rincianStruk.subtotal)}`);
+    }
+    if (rincianStruk.service > 0) {
+      bagian.push(`Service ${formatRupiah(rincianStruk.service)}`);
+    }
+    if (rincianStruk.pajak > 0) {
+      bagian.push(`Pajak ${formatRupiah(rincianStruk.pajak)}`);
+    }
+    if (rincianStruk.biaya > 0) {
+      bagian.push(`Biaya ${formatRupiah(rincianStruk.biaya)}`);
+    }
+    if (rincianStruk.diskon > 0) {
+      bagian.push(`Diskon −${formatRupiah(rincianStruk.diskon)}`);
+    }
+    if (rincianStruk.pembulatan !== 0) {
+      const tanda = rincianStruk.pembulatan < 0 ? "−" : "";
+      bagian.push(`Pembulatan ${tanda}${formatRupiah(Math.abs(rincianStruk.pembulatan))}`);
+    }
+    return bagian.join(" · ");
+  }, [rincianStruk]);
 
   function resetHasil() {
     setSudahScan(false);
@@ -169,6 +214,7 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
     setTeksOcr("");
     setMerchant("");
     setTotalStruk(null);
+    setRincianStruk(null);
     setError("");
     setTersimpan(0);
   }
@@ -267,17 +313,41 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
       setTeksOcr(teksTerbaik);
       setMerchant(parsed.merchant);
       setTotalStruk(parsed.total);
+      setRincianStruk(parsed.rincian);
       const tanggalTerdeteksi = parseTanggalStruk(teksTerbaik);
       if (tanggalTerdeteksi) setTanggal(tanggalTerdeteksi);
 
-      const baris: BarisItem[] = parsed.items.map((item) => ({
-        key: kunciBaris(),
-        nama: item.nama,
-        jumlah: formatAngkaInput(String(Math.round(item.jumlah))),
-        category_id: tebakKategori(item.nama, kategoriPengeluaran),
-        dipilih: true,
-        otomatis: true,
-      }));
+      // Pajak / service / biaya mengikuti kategori yang paling banyak dipakai item.
+      const hitungKategori = new Map<string, number>();
+      for (const item of parsed.items) {
+        if (item.penyesuaian) continue;
+        const id = tebakKategori(item.nama, kategoriPengeluaran);
+        hitungKategori.set(id, (hitungKategori.get(id) ?? 0) + 1);
+      }
+      let kategoriDominan = "";
+      let jumlahTerbanyak = 0;
+      for (const [id, jumlah] of hitungKategori) {
+        if (jumlah > jumlahTerbanyak) {
+          jumlahTerbanyak = jumlah;
+          kategoriDominan = id;
+        }
+      }
+
+      const baris: BarisItem[] = parsed.items.map((item) => {
+        const negatif = item.jumlah < 0;
+        const kategoriOtomatis = tebakKategori(item.nama, kategoriPengeluaran);
+        return {
+          key: kunciBaris(),
+          nama: item.nama,
+          jumlah: formatAngkaInput(String(Math.abs(Math.round(item.jumlah)))),
+          category_id:
+            item.penyesuaian && kategoriDominan ? kategoriDominan : kategoriOtomatis,
+          dipilih: true,
+          otomatis: true,
+          negatif,
+          penyesuaian: item.penyesuaian,
+        };
+      });
       setItems(baris);
       setSudahScan(true);
 
@@ -343,7 +413,13 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
       return;
     }
 
-    const siap = [];
+    const positif: {
+      nama: string;
+      category_id: string;
+      jumlah: number;
+      kenaDiskon: boolean;
+    }[] = [];
+    let totalDiskon = 0;
     for (const item of terpilih) {
       const nama = item.nama.trim();
       const jumlah = parseAngkaInput(item.jumlah);
@@ -355,18 +431,80 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
         setError(`Jumlah untuk "${nama}" harus lebih dari 0.`);
         return;
       }
+      if (item.negatif) {
+        totalDiskon += jumlah;
+        continue;
+      }
       if (!item.category_id || !petaKategori.has(item.category_id)) {
         setError(`Pilih kategori pengeluaran untuk "${nama}".`);
         return;
       }
-      siap.push({ nama, category_id: item.category_id, jumlah });
+      positif.push({
+        nama,
+        category_id: item.category_id,
+        jumlah,
+        // Diskon hanya mengurangi harga barang, bukan baris pajak/service.
+        kenaDiskon: !item.penyesuaian,
+      });
     }
+    if (positif.length === 0) {
+      setError("Pilih minimal satu item pengeluaran (bukan hanya baris diskon).");
+      return;
+    }
+
+    // Diskon tidak disimpan sebagai transaksi negatif (jumlah transaksi wajib > 0),
+    // melainkan dikurangkan proporsional ke item barang; pajak/service tetap utuh.
+    let siap = positif;
+    if (totalDiskon > 0) {
+      const dasar = positif.filter((i) => i.kenaDiskon);
+      const totalDasar = dasar.reduce((s, i) => s + i.jumlah, 0);
+      const target = totalDasar - totalDiskon;
+      if (dasar.length === 0 || totalDiskon >= totalDasar) {
+        setError("Diskon tidak boleh melebihi total item pengeluaran.");
+        return;
+      }
+      if (target < dasar.length) {
+        setError("Diskon terlalu besar untuk jumlah item.");
+        return;
+      }
+      const alokasi = dasar.map((item) => {
+        const tepat = (item.jumlah * target) / totalDasar;
+        const bulat = Math.floor(tepat);
+        return { item, jumlah: Math.max(1, bulat), pecahan: tepat - bulat };
+      });
+      let sisa = target - alokasi.reduce((s, a) => s + a.jumlah, 0);
+      if (sisa > 0) {
+        const urut = [...alokasi].sort((a, b) => b.pecahan - a.pecahan);
+        for (let k = 0; sisa > 0; k = (k + 1) % urut.length) {
+          urut[k].jumlah += 1;
+          sisa -= 1;
+        }
+      } else if (sisa < 0) {
+        const urut = [...alokasi].sort((a, b) => b.jumlah - a.jumlah);
+        for (let k = 0; sisa < 0; k = (k + 1) % urut.length) {
+          if (urut[k].jumlah > 1) {
+            urut[k].jumlah -= 1;
+            sisa += 1;
+          }
+        }
+      }
+      const baru = new Map(alokasi.map((a) => [a.item, a.jumlah]));
+      siap = positif.map((i) => ({
+        ...i,
+        jumlah: i.kenaDiskon ? (baru.get(i) ?? i.jumlah) : i.jumlah,
+      }));
+    }
+    const kirim = siap.map(({ nama, category_id, jumlah }) => ({
+      nama,
+      category_id,
+      jumlah,
+    }));
 
     setMenyimpan(true);
     const hasil = await simpanStruk({
       tanggal,
       merchant: merchant.trim(),
-      items: siap,
+      items: kirim,
     });
     setMenyimpan(false);
 
@@ -384,6 +522,7 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
     setNamaFile("");
     setMerchant("");
     setTotalStruk(null);
+    setRincianStruk(null);
     tampilkan("sukses", hasil.pesan ?? "Item struk berhasil disimpan.");
     router.refresh();
   }
@@ -528,7 +667,10 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
                 <p className="font-bold">Cara kerja scan struk</p>
                 <ol className="mt-1 list-decimal space-y-0.5 pl-4">
                   <li>Foto struk atau pilih gambar dari galeri.</li>
-                  <li>Teks struk dibaca otomatis di browser (OCR bahasa Indonesia + Inggris).</li>
+                  <li>
+                    Teks struk dibaca otomatis di browser (OCR bahasa Indonesia + Inggris);
+                    pajak, service, dan diskon ikut dihitung.
+                  </li>
                   <li>Setiap item dikira-kirakan kategorinya dari nama barangnya.</li>
                   <li>Periksa dan ubah bila perlu, lalu simpan sebagai pengeluaran.</li>
                 </ol>
@@ -643,15 +785,21 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
                                 />
                               </div>
                               <div className="relative">
-                                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold text-slate-400">
-                                  Rp
+                                <span
+                                  className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-semibold ${
+                                    item.negatif ? "text-rose-500" : "text-slate-400"
+                                  }`}
+                                >
+                                  {item.negatif ? "−Rp" : "Rp"}
                                 </span>
                                 <input
                                   type="text"
                                   inputMode="numeric"
                                   autoComplete="off"
                                   aria-label="Jumlah rupiah item"
-                                  className="input py-2 pl-8 text-right text-sm font-semibold tabular-nums"
+                                  className={`input py-2 pl-9 text-right text-sm font-semibold tabular-nums ${
+                                    item.negatif ? "text-rose-600" : ""
+                                  }`}
                                   placeholder="0"
                                   value={item.jumlah}
                                   onChange={(e) =>
@@ -664,30 +812,46 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
                             </div>
 
                             <div className="flex flex-wrap items-center gap-2">
-                              <label className="sr-only" htmlFor={`item-kat-${item.key}`}>
-                                Kategori item
-                              </label>
-                              <select
-                                id={`item-kat-${item.key}`}
-                                className="input w-auto max-w-full flex-1 py-1.5 pl-3 pr-8 text-xs font-semibold sm:flex-none"
-                                value={item.category_id}
-                                onChange={(e) =>
-                                  ubahItem(item.key, {
-                                    category_id: e.target.value,
-                                    otomatis: false,
-                                  })
-                                }
-                              >
-                                {kategoriPengeluaran.map((k) => (
-                                  <option key={k.id} value={k.id}>
-                                    {k.ikon} {k.nama}
-                                  </option>
-                                ))}
-                              </select>
-                              {item.otomatis && (
-                                <span className="chip bg-teal-50 py-0.5 text-[10px] text-teal-700">
-                                  <IconSparkles className="h-3 w-3" /> Kategori otomatis
+                              {!item.negatif && (
+                                <>
+                                  <label className="sr-only" htmlFor={`item-kat-${item.key}`}>
+                                    Kategori item
+                                  </label>
+                                  <select
+                                    id={`item-kat-${item.key}`}
+                                    className="input w-auto max-w-full flex-1 py-1.5 pl-3 pr-8 text-xs font-semibold sm:flex-none"
+                                    value={item.category_id}
+                                    onChange={(e) =>
+                                      ubahItem(item.key, {
+                                        category_id: e.target.value,
+                                        otomatis: false,
+                                      })
+                                    }
+                                  >
+                                    {kategoriPengeluaran.map((k) => (
+                                      <option key={k.id} value={k.id}>
+                                        {k.ikon} {k.nama}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </>
+                              )}
+                              {item.penyesuaian ? (
+                                <span
+                                  className={`chip py-0.5 text-[10px] ${
+                                    item.negatif
+                                      ? "bg-rose-50 text-rose-600"
+                                      : "bg-amber-50 text-amber-700"
+                                  }`}
+                                >
+                                  {labelPenyesuaian(item.penyesuaian)}
                                 </span>
+                              ) : (
+                                item.otomatis && (
+                                  <span className="chip bg-teal-50 py-0.5 text-[10px] text-teal-700">
+                                    <IconSparkles className="h-3 w-3" /> Kategori otomatis
+                                  </span>
+                                )
                               )}
                             </div>
                           </div>
@@ -725,6 +889,9 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
               {terpilih.length} dari {items.length} item akan disimpan sebagai pengeluaran
               {merchant.trim() ? ` di ${merchant.trim()}` : ""} tanggal {tanggal}
             </p>
+            {rincianTeks && (
+              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">{rincianTeks}</p>
+            )}
             {totalStruk !== null && (
               <p
                 className={`mt-1.5 text-xs font-semibold ${
@@ -749,7 +916,9 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
             <button
               type="button"
               onClick={simpan}
-              disabled={menyimpan || memindai || terpilih.length === 0}
+              disabled={
+                menyimpan || memindai || terpilih.length === 0 || totalTerpilih <= 0
+              }
               className="btn btn-primary w-full py-2.5 sm:w-auto"
             >
               {menyimpan ? (

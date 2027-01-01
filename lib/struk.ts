@@ -5,16 +5,34 @@ import type { Kategori } from "./tipe";
 // OCR dilakukan oleh Tesseract.js di browser; file ini murni logika.
 // ============================================================
 
+export type JenisPenyesuaianStruk =
+  | "service"
+  | "pajak"
+  | "biaya"
+  | "diskon"
+  | "pembulatan";
+
 export type ItemStruk = {
   nama: string;
-  jumlah: number; // total harga baris (Rp)
+  jumlah: number; // total harga baris (Rp); negatif untuk diskon
   qty: number | null;
+  penyesuaian?: JenisPenyesuaianStruk;
+};
+
+export type RincianStruk = {
+  subtotal: number | null;
+  service: number;
+  pajak: number;
+  biaya: number;
+  diskon: number;
+  pembulatan: number;
 };
 
 export type HasilParseStruk = {
   merchant: string;
   items: ItemStruk[];
   total: number | null;
+  rincian: RincianStruk;
 };
 
 const NAMA_BULAN: Record<string, number> = {
@@ -335,20 +353,101 @@ function bersihkanNamaItem(nama: string): string {
   return teks;
 }
 
-function parseBarisTotal(baris: string): { nilai: number | null } | null {
+type BarisTotal = { nilai: number | null; prioritas: number };
+
+function parseBarisTotal(baris: string): BarisTotal | null {
   const cocok = baris.match(
-    /^(grand\s+total|total(?:\s+(?:bayar|belanja|tagihan|pembayaran|akhir|keseluruhan|harga))?|jumlah\s+(?:bayar|belanja|tagihan|pembayaran)|nett?\s+total)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
+    /^(grand\s+total|total(?:\s+(?:bayar|belanja|tagihan|pembayaran|akhir|keseluruhan|harga|nett?o?))?|jumlah(?:\s+(?:bayar|belanja|tagihan|pembayaran))?|nett?o?\s+total)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
   );
   if (!cocok) return null;
+  const label = cocok[1].toLowerCase();
   const nilai = parseNominal(cocok[2]);
-  return { nilai: nilai !== null && nilai > 0 ? nilai : null };
+  const prioritas = /grand|akhir|keseluruhan|bayar|pembayaran|nett?o?\s+total/.test(label) ? 2 : 1;
+  return { nilai: nilai !== null && nilai > 0 ? nilai : null, prioritas };
+}
+
+function parseBarisSubtotal(baris: string): number | null {
+  const cocok = baris.match(
+    /^(?:sub\s*total|subtotal)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
+  );
+  if (!cocok) return null;
+  const nilai = parseNominal(cocok[1]);
+  return nilai !== null && nilai > 0 ? nilai : null;
+}
+
+const POLA_NOMINAL_PENYESUAIAN =
+  /(?:^|\s)(?:rp\.?\s*)?(-)?\s*(\d{1,3}(?:[.,]\d{3})+|\d{2,})(?:[.,]\d{2})?(?:\s*(?:,-|[.,*]|-))?\s*$/i;
+
+function labelPersen(baris: string): string {
+  const cocok = baris.match(/\b(\d{1,2}(?:[.,]\d+)?)\s*%/);
+  return cocok ? ` ${cocok[1].replace(".", ",")}%` : "";
+}
+
+function parseBarisPenyesuaian(baris: string): {
+  jenis: JenisPenyesuaianStruk;
+  nama: string;
+  jumlah: number;
+} | null {
+  const teks = rapikanSpasi(baris);
+  let jenis: JenisPenyesuaianStruk | null = null;
+  let nama = "";
+
+  if (/^(?:biaya\s+)?(?:service|servis)(?:\s+charge)?\b|^sc\b/i.test(teks)) {
+    jenis = "service";
+    nama = `Service${labelPersen(teks)}`;
+  } else if (/^(?:pb\s*\.?\s*[1il]|pbb|ppn|pajak|tax|vat|gst)\b/i.test(teks)) {
+    jenis = "pajak";
+    if (/^ppn\b/i.test(teks)) nama = `PPN${labelPersen(teks)}`;
+    else if (/^(?:pb\s*\.?\s*[1il]|pbb)\b/i.test(teks)) nama = `PB1${labelPersen(teks)}`;
+    else nama = `Pajak${labelPersen(teks)}`;
+  } else if (
+    /^(?:biaya\s+(?:admin(?:istrasi)?|layanan|antar|kirim|ongkir|packing|kemasan|platform)|admin(?:istrasi)?|packing|kemasan|ongkos\s+kirim|ongkir|delivery|fee|charge)\b/i.test(
+      teks
+    )
+  ) {
+    jenis = "biaya";
+    if (/admin/i.test(teks)) nama = "Biaya Admin";
+    else if (/layanan|service|charge|fee/i.test(teks)) nama = "Biaya Layanan";
+    else if (/packing|kemasan/i.test(teks)) nama = "Biaya Kemasan";
+    else if (/ongkir|antar|kirim|delivery/i.test(teks)) nama = "Ongkir";
+    else nama = "Biaya Tambahan";
+  } else if (/^(?:diskon|disc|discount|potongan|hemat|voucher|promo|cashback|rebate)\b/i.test(teks)) {
+    jenis = "diskon";
+    nama = `Diskon${labelPersen(teks)}`;
+  } else if (/^(?:pembulatan|rounding|penyesuaian|adjustment)\b/i.test(teks)) {
+    jenis = "pembulatan";
+    nama = "Pembulatan";
+  }
+  if (!jenis) return null;
+
+  const cocok = teks.match(POLA_NOMINAL_PENYESUAIAN);
+  if (!cocok) return null;
+  const nilai = parseNominal(cocok[2]);
+  if (nilai === null || nilai <= 0) return null;
+
+  const negatifEksplisit =
+    Boolean(cocok[1]) || /\d\s*-$/.test(cocok[0]) || /^\s*\(.*\)\s*$/.test(teks);
+  const jumlah = jenis === "diskon" || negatifEksplisit ? -nilai : nilai;
+  return { jenis, nama, jumlah };
 }
 
 export function parseStruk(teksOcr: string): HasilParseStruk {
   const barisMentah = teksOcr.replace(/\r\n?/g, "\n").split("\n");
   const items: ItemStruk[] = [];
+  const rincian: RincianStruk = {
+    subtotal: null,
+    service: 0,
+    pajak: 0,
+    biaya: 0,
+    diskon: 0,
+    pembulatan: 0,
+  };
   let merchant = "";
   let total: number | null = null;
+  let kandidatTotal: BarisTotal | null = null;
+  let urutanBaris = 0;
+  let posisiTotal = -1;
+  let posisiPenyesuaianTerakhir = -1;
 
   // Merchant ditebak dari baris awal yang mengandung huruf dan bukan header nomor.
   for (const mentah of barisMentah.slice(0, 8)) {
@@ -356,6 +455,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     if (!baris) continue;
     if (abaikanBaris(baris)) continue;
     if (parseBarisTotal(baris)) continue;
+    if (parseBarisPenyesuaian(baris)) continue;
     if (!/[A-Za-z]{3,}/.test(baris)) continue;
     if (uraiBarisHarga(baris) !== null) continue;
     merchant = baris
@@ -370,6 +470,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
   const merchantBersih = rapikanSpasi(merchant);
 
   for (const mentah of barisMentah) {
+    urutanBaris += 1;
     const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " ")).replace(
       /^[*#\-•\s]+/,
       ""
@@ -380,7 +481,38 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
 
     const totalLine = parseBarisTotal(baris);
     if (totalLine) {
-      if (totalLine.nilai !== null) total = totalLine.nilai;
+      if (
+        totalLine.nilai !== null &&
+        (!kandidatTotal || totalLine.prioritas >= kandidatTotal.prioritas)
+      ) {
+        kandidatTotal = totalLine;
+        posisiTotal = urutanBaris;
+      }
+      pendingName = "";
+      continue;
+    }
+
+    const subtotalLine = parseBarisSubtotal(baris);
+    if (subtotalLine !== null) {
+      rincian.subtotal = subtotalLine;
+      pendingName = "";
+      continue;
+    }
+
+    const penyesuaian = parseBarisPenyesuaian(baris);
+    if (penyesuaian) {
+      posisiPenyesuaianTerakhir = urutanBaris;
+      items.push({
+        nama: penyesuaian.nama,
+        jumlah: penyesuaian.jumlah,
+        qty: null,
+        penyesuaian: penyesuaian.jenis,
+      });
+      if (penyesuaian.jenis === "service") rincian.service += penyesuaian.jumlah;
+      else if (penyesuaian.jenis === "pajak") rincian.pajak += penyesuaian.jumlah;
+      else if (penyesuaian.jenis === "biaya") rincian.biaya += penyesuaian.jumlah;
+      else if (penyesuaian.jenis === "diskon") rincian.diskon += Math.abs(penyesuaian.jumlah);
+      else rincian.pembulatan += penyesuaian.jumlah;
       pendingName = "";
       continue;
     }
@@ -425,7 +557,50 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     pendingName = "";
   }
 
-  return { merchant, items, total };
+  total = kandidatTotal?.nilai ?? null;
+
+  // Kalau baris service/pajak/diskon tercetak SETELAH baris total (mis. struk
+  // hanya menulis "TOTAL" sebelum pajak, tanpa "GRAND TOTAL"), total itu masih
+  // subtotal — pakai jumlah seluruh baris sebagai total akhir.
+  if (total !== null && posisiPenyesuaianTerakhir > posisiTotal) {
+    total = items.reduce((s, i) => s + i.jumlah, 0);
+  }
+
+  // Kalau struk menyebut pajak/service tapi nominalnya tidak terbaca OCR,
+  // jadikan selisih total sebagai baris penyesuaian supaya total tetap cocok.
+  if (total !== null) {
+    const jumlahBaris = items.reduce((s, i) => s + i.jumlah, 0);
+    const selisih = total - jumlahBaris;
+    if (
+      selisih > 0 &&
+      selisih <= total * 0.5 &&
+      /\b(ppn|pb\s*\.?\s*[1il]|pajak|tax|service|servis|biaya\s+(?:admin|layanan))\b/i.test(
+        teksOcr
+      )
+    ) {
+      items.push({
+        nama: "Pajak & biaya",
+        jumlah: selisih,
+        qty: null,
+        penyesuaian: "pajak",
+      });
+      rincian.pajak += selisih;
+    } else if (
+      Math.abs(selisih) > 0 &&
+      Math.abs(selisih) <= 1000 &&
+      /\b(pembulatan|rounding)\b/i.test(teksOcr)
+    ) {
+      items.push({
+        nama: "Pembulatan",
+        jumlah: selisih,
+        qty: null,
+        penyesuaian: "pembulatan",
+      });
+      rincian.pembulatan += selisih;
+    }
+  }
+
+  return { merchant, items, total, rincian };
 }
 
 // ============================================================
