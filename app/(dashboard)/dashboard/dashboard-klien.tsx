@@ -3,7 +3,14 @@
 import Link from "next/link";
 import { useMemo } from "react";
 import { useRouter } from "next/navigation";
-import type { Anggaran, Kategori, Transaksi } from "@/lib/tipe";
+import type {
+  Anggaran,
+  Kategori,
+  RencanaLiburan,
+  TargetTabungan,
+  Transaksi,
+  WishlistItem,
+} from "@/lib/tipe";
 import type { RingkasanInput } from "@/lib/rust/tipe";
 import { useRingkasan } from "@/lib/rust/use-hitung";
 import {
@@ -16,10 +23,14 @@ import {
 import { GrafikBulanan } from "@/components/grafik-bulanan";
 import { DonutKategori } from "@/components/donut-kategori";
 import { EngineBadge } from "@/components/engine-badge";
+import { TargetTabunganSection } from "@/components/target-tabungan";
 import {
   IconArrowDownLeft,
   IconArrowRight,
   IconArrowUpRight,
+  IconCalendar,
+  IconHeart,
+  IconPlane,
   IconPlus,
   IconTarget,
   IconWallet,
@@ -35,6 +46,37 @@ type Props = {
   transaksi: Transaksi[];
   anggaran: Anggaran[];
   terbaru: Transaksi[];
+  wishlist: WishlistItem[];
+  liburan: RencanaLiburan[];
+  target: TargetTabungan[];
+};
+
+const LABEL_STATUS_WISHLIST: Record<WishlistItem["status"], string> = {
+  wishlist: "Wishlist",
+  menabung: "Menabung",
+  siap_dibeli: "Siap dibeli",
+  sudah_dibeli: "Sudah dibeli",
+};
+
+const CHIP_STATUS_WISHLIST: Record<WishlistItem["status"], string> = {
+  wishlist: "bg-slate-100 text-slate-600",
+  menabung: "bg-sky-50 text-sky-700",
+  siap_dibeli: "bg-amber-50 text-amber-700",
+  sudah_dibeli: "bg-emerald-50 text-emerald-700",
+};
+
+const LABEL_STATUS_LIBURAN: Record<RencanaLiburan["status"], string> = {
+  rencana: "Rencana",
+  menabung: "Menabung",
+  siap: "Siap berangkat",
+  selesai: "Selesai",
+};
+
+const CHIP_STATUS_LIBURAN: Record<RencanaLiburan["status"], string> = {
+  rencana: "bg-slate-100 text-slate-600",
+  menabung: "bg-sky-50 text-sky-700",
+  siap: "bg-amber-50 text-amber-700",
+  selesai: "bg-emerald-50 text-emerald-700",
 };
 
 function kelasStatus(persen: number): { bar: string; chip: string; label: string } {
@@ -69,6 +111,9 @@ export function DashboardKlien({
   transaksi,
   anggaran,
   terbaru,
+  wishlist,
+  liburan,
+  target,
 }: Props) {
   const router = useRouter();
 
@@ -162,6 +207,14 @@ export function DashboardKlien({
   const gantiPeriode = (t: number, b: number) => {
     router.push(`/dashboard?tahun=${t}&bulan=${b}`);
   };
+
+  const wishlistAktif = wishlist.filter((w) => w.status !== "sudah_dibeli");
+  const totalEstimasiWishlist = wishlistAktif.reduce((s, w) => s + w.estimasi_harga, 0);
+  const totalDanaWishlist = wishlistAktif.reduce((s, w) => s + w.dana_terkumpul, 0);
+
+  const liburanAktif = liburan.filter((l) => l.status !== "selesai");
+  const totalEstimasiLiburan = liburanAktif.reduce((s, l) => s + l.estimasi_biaya, 0);
+  const totalDanaLiburan = liburanAktif.reduce((s, l) => s + l.dana_terkumpul, 0);
 
   return (
     <div className="space-y-6">
@@ -441,6 +494,288 @@ export function DashboardKlien({
           )}
         </section>
       </div>
+
+      {/* Wishlist barang + rencana liburan (terpisah dari anggaran kategori) */}
+      <div className="grid gap-5 lg:grid-cols-2">
+        <section className="kartu p-5 sm:p-6">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-50 text-rose-500">
+                <IconHeart className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Wishlist Barang</h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {wishlistAktif.length > 0
+                    ? `${wishlistAktif.length} barang · ${formatRupiah(totalDanaWishlist)} dari ${formatRupiah(totalEstimasiWishlist)}`
+                    : "Belum ada barang impian"}
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/wishlist?tab=barang"
+              className="flex shrink-0 items-center gap-1 text-xs font-bold text-teal-700 hover:underline"
+            >
+              Kelola <IconArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          {wishlistAktif.length === 0 ? (
+            <div className="flex flex-col items-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-rose-50 text-rose-500">
+                <IconHeart className="h-5 w-5" />
+              </span>
+              <p className="mt-3 text-sm font-semibold text-slate-700">
+                Belum ada barang di wishlist
+              </p>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-400">
+                Catat laptop, handphone, kamera, sepatu, tas, atau barang impian lain beserta
+                target dan dana terkumpulnya.
+              </p>
+              <Link
+                href="/wishlist?tab=barang"
+                className="btn btn-soft mt-4 py-2 text-xs"
+              >
+                <IconPlus className="h-3.5 w-3.5" />
+                Tambah wishlist
+              </Link>
+            </div>
+          ) : (
+            <div>
+              {totalEstimasiWishlist > 0 && (
+                <div className="mb-4 rounded-xl bg-slate-50 px-3.5 py-3">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-600">Total dana terkumpul</span>
+                    <span className="font-bold tabular-nums text-slate-700">
+                      {persenFormat((totalDanaWishlist / totalEstimasiWishlist) * 100)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-2 rounded-full bg-slate-200/70">
+                    <div
+                      className="h-2 rounded-full bg-teal-500 transition-all"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(0, (totalDanaWishlist / totalEstimasiWishlist) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+              <ul className="space-y-3.5">
+                {wishlistAktif.slice(0, 6).map((w) => {
+                  const persen = w.estimasi_harga > 0 ? (w.dana_terkumpul / w.estimasi_harga) * 100 : 0;
+                  const tercapai = w.dana_terkumpul >= w.estimasi_harga;
+                  return (
+                    <li key={w.id} className="flex items-start gap-3">
+                      <span className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-slate-100 text-slate-300">
+                        {w.foto_url ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img
+                            src={w.foto_url}
+                            alt={`Foto ${w.nama}`}
+                            className="h-full w-full object-cover"
+                            loading="lazy"
+                          />
+                        ) : (
+                          <IconHeart className="h-5 w-5" />
+                        )}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-slate-800">
+                              {w.nama}
+                            </p>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`chip py-0.5 text-[10px] ${CHIP_STATUS_WISHLIST[w.status]}`}
+                              >
+                                {LABEL_STATUS_WISHLIST[w.status]}
+                              </span>
+                              {w.target_tanggal && (
+                                <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400">
+                                  <IconCalendar className="h-3 w-3" />
+                                  {formatTanggal(w.target_tanggal)}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <p className="text-xs font-bold tabular-nums text-slate-800">
+                              {formatRupiah(w.dana_terkumpul)}
+                            </p>
+                            <p className="text-[10px] tabular-nums text-slate-400">
+                              / {formatRupiah(w.estimasi_harga)}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="mt-2 h-1.5 rounded-full bg-slate-100">
+                          <div
+                            className={`h-1.5 rounded-full transition-all ${
+                              tercapai ? "bg-emerald-500" : "bg-teal-500"
+                            }`}
+                            style={{ width: `${Math.min(100, Math.max(0, persen))}%` }}
+                          />
+                        </div>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {wishlistAktif.length > 6 && (
+                <Link
+                  href="/wishlist?tab=barang"
+                  className="mt-4 inline-flex text-xs font-bold text-teal-700 hover:underline"
+                >
+                  +{wishlistAktif.length - 6} barang lainnya
+                </Link>
+              )}
+            </div>
+          )}
+        </section>
+
+        <section className="kartu p-5 sm:p-6">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-sky-50 text-sky-600">
+                <IconPlane className="h-5 w-5" />
+              </span>
+              <div>
+                <h2 className="text-base font-bold text-slate-900">Rencana Liburan</h2>
+                <p className="mt-0.5 text-xs text-slate-400">
+                  {liburanAktif.length > 0
+                    ? `${liburanAktif.length} rencana · ${formatRupiah(totalDanaLiburan)} dari ${formatRupiah(totalEstimasiLiburan)}`
+                    : "Belum ada rencana liburan"}
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/wishlist?tab=liburan"
+              className="flex shrink-0 items-center gap-1 text-xs font-bold text-teal-700 hover:underline"
+            >
+              Kelola <IconArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </div>
+
+          {liburanAktif.length === 0 ? (
+            <div className="flex flex-col items-center rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-8 text-center">
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl bg-sky-50 text-sky-600">
+                <IconPlane className="h-5 w-5" />
+              </span>
+              <p className="mt-3 text-sm font-semibold text-slate-700">
+                Belum ada rencana liburan
+              </p>
+              <p className="mt-1 max-w-xs text-xs leading-relaxed text-slate-400">
+                Rencanakan liburanmu, atur estimasi biayanya, dan pantau dana yang sudah
+                terkumpul.
+              </p>
+              <Link
+                href="/wishlist?tab=liburan"
+                className="btn btn-soft mt-4 py-2 text-xs"
+              >
+                <IconPlus className="h-3.5 w-3.5" />
+                Buat rencana liburan
+              </Link>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              {liburanAktif.length > 0 && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="rounded-xl bg-sky-50/70 px-3.5 py-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-sky-700/70">
+                      Estimasi Biaya
+                    </p>
+                    <p className="mt-1 text-sm font-extrabold tabular-nums text-slate-900">
+                      {formatRupiah(totalEstimasiLiburan)}
+                    </p>
+                  </div>
+                  <div className="rounded-xl bg-teal-50/70 px-3.5 py-3">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-teal-700/70">
+                      Dana Terkumpul
+                    </p>
+                    <p className="mt-1 text-sm font-extrabold tabular-nums text-teal-700">
+                      {formatRupiah(totalDanaLiburan)}
+                    </p>
+                  </div>
+                </div>
+              )}
+              <ul className="space-y-4">
+                {liburanAktif.slice(0, 5).map((l) => {
+                  const persen = l.estimasi_biaya > 0 ? (l.dana_terkumpul / l.estimasi_biaya) * 100 : 0;
+                  const tercapai = l.dana_terkumpul >= l.estimasi_biaya;
+                  return (
+                    <li key={l.id}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-slate-800">
+                            {l.nama}
+                          </p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            {l.destinasi && (
+                              <span className="truncate text-[11px] text-slate-400">
+                                {l.destinasi}
+                              </span>
+                            )}
+                            <span
+                              className={`chip py-0.5 text-[10px] ${CHIP_STATUS_LIBURAN[l.status]}`}
+                            >
+                              {LABEL_STATUS_LIBURAN[l.status]}
+                            </span>
+                            {l.target_tanggal && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400">
+                                <IconCalendar className="h-3 w-3" />
+                                {formatTanggal(l.target_tanggal)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <p className="text-xs font-bold tabular-nums text-slate-800">
+                            {formatRupiah(l.dana_terkumpul)}
+                          </p>
+                          <p className="text-[10px] tabular-nums text-slate-400">
+                            / {formatRupiah(l.estimasi_biaya)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="mt-2 flex items-center gap-2">
+                        <div className="h-1.5 flex-1 rounded-full bg-slate-100">
+                          <div
+                            className={`h-1.5 rounded-full transition-all ${
+                              tercapai ? "bg-emerald-500" : "bg-sky-500"
+                            }`}
+                            style={{ width: `${Math.min(100, Math.max(0, persen))}%` }}
+                          />
+                        </div>
+                        <span
+                          className={`shrink-0 text-[10px] font-semibold tabular-nums ${
+                            tercapai ? "text-emerald-600" : "text-slate-500"
+                          }`}
+                        >
+                          {tercapai ? "Cukup" : persenFormat(persen)}
+                        </span>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {liburanAktif.length > 5 && (
+                <Link
+                  href="/wishlist?tab=liburan"
+                  className="inline-flex text-xs font-bold text-teal-700 hover:underline"
+                >
+                  +{liburanAktif.length - 5} rencana lainnya
+                </Link>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Target tabungan dengan garis finish yang bisa diedit */}
+      <TargetTabunganSection goals={target} tautanKelola />
     </div>
   );
 }

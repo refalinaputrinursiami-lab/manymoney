@@ -2,7 +2,15 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { getAuthUser } from "@/lib/supabase/server";
 import { pastikanProfil } from "@/lib/supabase/ensure";
-import { ambilAnggaran, ambilKategori, ambilTransaksi, ambilTransaksiTerbaru } from "@/lib/supabase/queries";
+import {
+  ambilAnggaran,
+  ambilKategori,
+  ambilLiburan,
+  ambilTarget,
+  ambilTransaksi,
+  ambilTransaksiTerbaru,
+  ambilWishlist,
+} from "@/lib/supabase/queries";
 import { bagianTanggal, tanggalHariIniWIB } from "@/lib/format";
 import { DashboardKlien } from "./dashboard-klien";
 
@@ -46,11 +54,14 @@ export default async function DashboardPage({ searchParams }: Props) {
   if (!user) redirect("/login");
   const profil = await pastikanProfil(user);
 
-  const [kategori, transaksi, anggaran, terbaru] = await Promise.all([
+  const [kategori, transaksi, anggaran, terbaru, wishlist, liburan, target] = await Promise.all([
     ambilKategori(),
     ambilTransaksi({ tahun }),
     ambilAnggaran(),
     ambilTransaksiTerbaru(5),
+    ambilWishlist(),
+    ambilLiburan(),
+    ambilTarget(),
   ]);
 
   return (
@@ -64,6 +75,9 @@ export default async function DashboardPage({ searchParams }: Props) {
       transaksi={transaksi}
       anggaran={anggaran}
       terbaru={terbaru}
+      wishlist={wishlist}
+      liburan={liburan}
+      target={target}
     />
   );
 }

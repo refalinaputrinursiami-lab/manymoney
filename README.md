@@ -2,14 +2,19 @@
 
 🔗 **Live:** https://manymoney-xi.vercel.app
 
-Aplikasi web budgeting pribadi untuk mencatat pemasukan & pengeluaran, menyusun anggaran bulanan dan tahunan, serta melihat laporan keuangan otomatis — lengkap dengan grafik, ekspor CSV, dan cetak PDF.
+Aplikasi web budgeting pribadi untuk mencatat pemasukan & pengeluaran, menyusun anggaran bulanan dan tahunan, mengelola wishlist & rencana liburan, menabung untuk target dengan garis finish, scan struk belanja, serta melihat laporan keuangan otomatis — lengkap dengan grafik, ekspor CSV, dan cetak PDF.
 
 Dibangun dengan **Next.js 16 (App Router) + TypeScript + Tailwind CSS v4 + Supabase (Auth & Postgres) + Rust → WebAssembly**, dan siap di-deploy ke **Vercel**.
 
 ## Fitur
 
-- **Dashboard** — ringkasan pemasukan, pengeluaran, selisih, grafik arus kas 12 bulan, proporsi pengeluaran per kategori, progres anggaran bulan ini, dan 5 transaksi terbaru.
+- **Dashboard** — ringkasan pemasukan, pengeluaran, selisih, grafik arus kas 12 bulan, proporsi pengeluaran per kategori, progres anggaran bulan ini, 5 transaksi terbaru, serta ringkasan terpisah untuk **wishlist barang** (per item), **rencana liburan** (dengan nominal), dan **target tabungan** dengan garis finish yang bisa diedit.
 - **Transaksi** — tambah/ubah/hapus pemasukan & pengeluaran, filter jenis/bulan, pencarian catatan & kategori, serta ekspor CSV.
+- **Scan Struk** — foto struk belanja (kamera atau galeri), teks dibaca otomatis di browser dengan Tesseract.js (OCR `ind+eng`), item dideteksi lalu **dikategorikan otomatis** ke kategori pengeluaran berdasarkan nama barang. Pengguna bisa mengoreksi nama, jumlah, kategori, menambah item manual, lalu menyimpan semuanya sebagai transaksi pengeluaran sekaligus.
+- **Wishlist & Rencana** — tiga tab dalam satu halaman:
+  - **Wishlist Barang**: nama barang, foto (unggah ke Supabase Storage), estimasi harga, link produk/toko, prioritas, target tanggal pembelian, dana terkumpul, catatan, dan status (`Wishlist`, `Sedang menabung`, `Siap dibeli`, `Sudah dibeli`).
+  - **Rencana Liburan**: nama rencana, destinasi, estimasi biaya, dana terkumpul, target tanggal, status, catatan.
+  - **Target Tabungan**: target nominal (garis finish), dana terkumpul, target tanggal, ikon/warna, catatan — bisa ditambah, diedit, dan dihapus langsung dari dashboard maupun halaman wishlist.
 - **Anggaran** — anggaran **bulanan** dan **tahunan** per kategori pengeluaran dengan realisasi otomatis, status aman/hampir penuh/lebih, dan ringkasan total.
 - **Laporan** — laporan bulanan & tahunan (arus kas, rincian kategori, tabel 12 bulan, realisasi anggaran), ekspor CSV, dan cetak/PDF (`window.print()`).
 - **Kategori** — kelola kategori pemasukan/pengeluaran dengan ikon & warna; kategori default otomatis dibuat untuk pengguna baru.
@@ -32,19 +37,21 @@ Dibangun dengan **Next.js 16 (App Router) + TypeScript + Tailwind CSS v4 + Supab
 ```
 app/
   (auth)/            halaman login, register, lupa-password, reset-password
-  (dashboard)/       dashboard, transaksi, anggaran, laporan, kategori, pengaturan
+  (dashboard)/       dashboard, transaksi, scan-struk, anggaran, wishlist, laporan, kategori, pengaturan
   actions/           server actions (zod + revalidatePath)
   auth/              route handler callback & confirm Supabase
   page.tsx           landing page
   globals.css        Tailwind v4 + komponen dasar
-components/          sidebar, bottom nav, modal, grafik SVG, donut, toast, ikon
+components/          sidebar, bottom nav, modal, grafik SVG, donut, toast, target tabungan, ikon
 lib/
   rust/              loader WASM, ABI, fallback JS, hook hitung
   supabase/          client browser, server, proxy, queries, ensure
   format.ts          format Rupiah, tanggal WIB, input angka, CSV
+  gambar.ts          kompres gambar di browser (foto wishlist & struk)
+  struk.ts           parser teks struk + klasifikasi kategori otomatis
 proxy.ts             refresh sesi Supabase + proteksi rute
 rust/manymoney-core/ crate Rust (cdylib) -> public/wasm/manymoney-core.wasm
-supabase/migrations/ skema awal: tabel, RLS, trigger, seed, grant
+supabase/migrations/ skema: tabel, RLS, trigger, seed, grant, storage wishlist
 ```
 
 ## Menjalankan Lokal
@@ -81,8 +88,10 @@ Keduanya boleh tampil di browser (memang public key). Jangan pernah memakai/mena
 ## Setup Supabase
 
 1. Buat project di [supabase.com](https://supabase.com).
-2. Jalankan migrasi `supabase/migrations/20270101000000_init_manymoney.sql`:
-   - **SQL Editor** → tempel seluruh isi file → Run, atau
+2. Jalankan migrasi berurutan di `supabase/migrations/`:
+   - `20270101000000_init_manymoney.sql` — skema awal, RLS, trigger, seed kategori.
+   - `20270101010000_wishlist_liburan_target.sql` — tabel `wishlist`, `vacation_plans`, `savings_goals`, RLS + grant, dan bucket Storage `wishlist`.
+   - **SQL Editor** → tempel isi file satu per satu → Run, atau
    - CLI: `npx supabase link --project-ref <ref>` lalu `npx supabase db push`.
 3. Atur **Authentication → URL Configuration**:
    - Site URL: `http://localhost:3000` (ganti ke domain produksi setelah deploy).
@@ -93,11 +102,15 @@ Keduanya boleh tampil di browser (memang public key). Jangan pernah memakai/mena
 Migrasi membuat:
 
 - `public.profiles`, `public.categories`, `public.transactions`, `public.budgets`
+- `public.wishlist`, `public.vacation_plans`, `public.savings_goals`
 - RLS aktif di semua tabel + policy `(select auth.uid()) = user_id/id`
 - GRANT eksplisit hanya untuk role `authenticated` (dan `service_role`) — sesuai aturan Data API Supabase 2026
 - FK komposit `(category_id, user_id, jenis)` → `categories(id, user_id, jenis)` supaya kategori harus milik user dan jenisnya cocok
 - Trigger `on_auth_user_created` → membuat profil + 16 kategori default untuk pengguna baru, plus backfill untuk pengguna lama
 - Trigger `updated_at` dan `notify pgrst, 'reload schema'`
+- Bucket Storage publik `wishlist` (maks 5 MB, JPG/PNG/WebP) dengan policy unggah/ubah/hapus hanya untuk folder milik user sendiri (`<user_id>/...`)
+
+> **Scan struk:** OCR berjalan sepenuhnya di browser memakai Tesseract.js yang dimuat dari CDN jsDelivr (`tesseract.js@6.0.1` + data bahasa `ind+eng`), jadi perangkat pengguna membutuhkan koneksi internet saat memindai. Tidak ada biaya/API key tambahan dan gambar struk tidak dikirim ke server.
 
 ## Deploy ke Vercel
 
@@ -130,4 +143,5 @@ Di browser, `lib/rust/client-wasm.ts` memuat `/wasm/manymoney-core.wasm`. Selama
 - Otorisasi server memakai `supabase.auth.getClaims()` (verifikasi JWT), bukan `getSession()`.
 - Server action memvalidasi input dengan zod dan selalu memfilter `.eq("user_id", userId)`.
 - Proxy memperbarui sesi dan mengarahkan pengunjung tanpa sesi dari rute dashboard ke `/login`.
+- Foto wishlist disimpan di bucket Storage publik `wishlist`; operasi unggah/ubah/hapus dibatasi RLS ke folder `<user_id>/` milik pengguna sendiri.
 - `.env.local` dan file token tidak di-commit (lihat `.gitignore`).
