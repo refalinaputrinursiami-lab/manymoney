@@ -78,6 +78,13 @@ export function RegisterForm() {
       return;
     }
 
+    // Supabase menyamarkan email yang sudah terdaftar: user dikembalikan
+    // tanpa identities dan tanpa mengirim email apa pun.
+    if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      setError("Email ini sudah terdaftar. Silakan masuk atau gunakan email lain.");
+      return;
+    }
+
     setMenungguVerifikasi(true);
   }
 
