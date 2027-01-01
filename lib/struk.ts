@@ -17,44 +17,119 @@ export type HasilParseStruk = {
   total: number | null;
 };
 
+const NAMA_BULAN: Record<string, number> = {
+  JAN: 1,
+  JANUARI: 1,
+  JANUARY: 1,
+  FEB: 2,
+  FEBRUARI: 2,
+  FEBRUARY: 2,
+  MAR: 3,
+  MARET: 3,
+  MARCH: 3,
+  APR: 4,
+  APRIL: 4,
+  MEI: 5,
+  MAY: 5,
+  JUN: 6,
+  JUNI: 6,
+  JUNE: 6,
+  JUL: 7,
+  JULI: 7,
+  JULY: 7,
+  AGU: 8,
+  AGT: 8,
+  AGS: 8,
+  AUG: 8,
+  AGUSTUS: 8,
+  AUGUST: 8,
+  SEP: 9,
+  SEPT: 9,
+  SEPTEMBER: 9,
+  OKT: 10,
+  OCT: 10,
+  OKTOBER: 10,
+  OCTOBER: 10,
+  NOV: 11,
+  NOP: 11,
+  NOVEMBER: 11,
+  DES: 12,
+  DEC: 12,
+  DESEMBER: 12,
+  DECEMBER: 12,
+};
+
+function perbaikiDigitTanggal(token: string): string {
+  return token
+    .replace(/[Oo]/g, "0")
+    .replace(/[Il|!]/g, "1")
+    .replace(/[Ss]/g, "5")
+    .replace(/[Bb]/g, "8");
+}
+
+function tanggalValid(tahunAwal: number, bulan: number, hari: number): string | null {
+  const tahun = tahunAwal < 100 ? 2000 + tahunAwal : tahunAwal;
+  if (tahun < 2000 || tahun > 2100 || bulan < 1 || bulan > 12 || hari < 1 || hari > 31) {
+    return null;
+  }
+  const d = new Date(Date.UTC(tahun, bulan - 1, hari));
+  if (
+    d.getUTCFullYear() !== tahun ||
+    d.getUTCMonth() !== bulan - 1 ||
+    d.getUTCDate() !== hari
+  ) {
+    return null;
+  }
+  return `${tahun}-${String(bulan).padStart(2, "0")}-${String(hari).padStart(2, "0")}`;
+}
+
 /**
  * Cari tanggal transaksi pada teks struk (format DD-MM-YYYY, DD/MM/YYYY,
- * atau YYYY-MM-DD). Mengembalikan YYYY-MM-DD atau null bila tidak valid.
+ * YYYY-MM-DD, atau nama bulan seperti "01 Jan 2027"). Mengembalikan
+ * YYYY-MM-DD atau null bila tidak valid.
  */
 export function parseTanggalStruk(teksOcr: string): string | null {
   const teks = teksOcr.replace(/\s+/g, " ");
-  const pola = [
-    /\b(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})\b/,
-    /\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/,
-  ];
 
-  function valid(tahun: number, bulan: number, hari: number): string | null {
-    if (tahun < 2000 || tahun > 2100 || bulan < 1 || bulan > 12 || hari < 1 || hari > 31) {
-      return null;
-    }
-    const d = new Date(Date.UTC(tahun, bulan - 1, hari));
-    if (
-      d.getUTCFullYear() !== tahun ||
-      d.getUTCMonth() !== bulan - 1 ||
-      d.getUTCDate() !== hari
-    ) {
-      return null;
-    }
-    return `${tahun}-${String(bulan).padStart(2, "0")}-${String(hari).padStart(2, "0")}`;
-  }
+  // Format angka, toleran terhadap salah baca huruf mirip angka (O, I, S, B).
+  for (const cocok of teks.matchAll(
+    /\b[0-9OoIl|!SBsb]{1,4}[-/.][0-9OoIl|!SBsb]{1,2}[-/.][0-9OoIl|!SBsb]{2,4}\b/g
+  )) {
+    const token = perbaikiDigitTanggal(cocok[0]);
+    const bagian = token.split(/[-/.]/);
+    if (bagian.length !== 3) continue;
+    const a = Number(bagian[0]);
+    const b = Number(bagian[1]);
+    const c = Number(bagian[2]);
+    if (![a, b, c].every(Number.isFinite)) continue;
 
-  const ymd = teks.match(pola[0]);
-  if (ymd) {
-    const hasil = valid(Number(ymd[1]), Number(ymd[2]), Number(ymd[3]));
+    let hasil: string | null = null;
+    if (bagian[0].length === 4) {
+      hasil = tanggalValid(a, b, c);
+    } else {
+      // Utamakan format Indonesia DD-MM-YYYY; kalau tidak valid coba MM-DD-YYYY.
+      hasil = tanggalValid(c, b, a) ?? tanggalValid(c, a, b);
+    }
     if (hasil) return hasil;
   }
 
-  for (const cocok of teks.matchAll(new RegExp(pola[1].source, "g"))) {
-    const a = Number(cocok[1]);
-    const b = Number(cocok[2]);
-    const tahun = Number(cocok[3]);
-    // Utamakan format Indonesia DD-MM-YYYY; kalau tidak valid coba MM-DD-YYYY.
-    const hasil = valid(tahun, b, a) ?? valid(tahun, a, b);
+  // Format nama bulan: "01 Jan 2027" / "01 Januari 2027".
+  for (const cocok of teks.matchAll(
+    /\b(\d{1,2})[\s\-/.]*([A-Za-z]{3,9})[\s\-/.]*(\d{2,4})\b/g
+  )) {
+    const bulan = NAMA_BULAN[cocok[2].toUpperCase()];
+    if (!bulan) continue;
+    const hasil = tanggalValid(Number(cocok[3]), bulan, Number(cocok[1]));
+    if (hasil) return hasil;
+  }
+
+  // Format "Jan 01, 2027".
+  for (const cocok of teks.matchAll(
+    /\b([A-Za-z]{3,9})[\s\-/.]*(\d{1,2})[\s\-/.]*,?\s*(\d{2,4})\b/g
+  )) {
+    const bulan = NAMA_BULAN[cocok[1].toUpperCase()];
+    if (!bulan) continue;
+    const hasil = tanggalValid(Number(cocok[3]), bulan, Number(cocok[2]));
     if (hasil) return hasil;
   }
 
@@ -64,7 +139,7 @@ export function parseTanggalStruk(teksOcr: string): string | null {
 const POLA_ABAIKAN: RegExp[] = [
   /^(grand\s*)?total\b/i,
   /^sub\s*total\b/i,
-  /^subtotal\b/i,
+  /^(subtotal|total\s+(item|qty|barang|pcs|diskon|hemat|potongan|poin|produk))\b/i,
   /^tunai\b/i,
   /^cash\b/i,
   /^kembal(i|ian)\b/i,
@@ -73,13 +148,24 @@ const POLA_ABAIKAN: RegExp[] = [
   /^discount\b/i,
   /^potongan\b/i,
   /^hemat\b/i,
+  /^voucher\b/i,
+  /^promo\b/i,
+  /^cashback\b/i,
   /^ppn\b/i,
+  /^pb\s*1\b/i,
   /^pajak\b/i,
   /^tax\b/i,
   /^service\b/i,
   /^servis\b/i,
+  /^biaya\s+(admin|layanan|service|antar|kirim|ongkir)\b/i,
+  /^dpp\b/i,
+  /^rounding\b/i,
+  /^pembulatan\b/i,
+  /^donasi\b/i,
   /^bayar\b/i,
   /^payment\b/i,
+  /^paid\b/i,
+  /^dibayar\b/i,
   /^qris\b/i,
   /^debit\b/i,
   /^kredit\b/i,
@@ -88,33 +174,66 @@ const POLA_ABAIKAN: RegExp[] = [
   /^kartu\b/i,
   /^transfer\b/i,
   /^bank\b/i,
-  /^(bca|mandiri|bri|bni|permata|cimb|danamon)\b/i,
+  /^(bca|mandiri|bri|bni|permata|cimb|danamon|btn|bsi)\b/i,
+  /^(gopay|ovo|dana|shopeepay|shopee\s*pay|linkaja|isaku|sakuku|flazz|brizzi|tapcash|e-?money)\b/i,
   /^ref\b/i,
   /^trx\b/i,
   /^no\.?\s/i,
+  /^nomor\b/i,
   /^tanggal\b/i,
   /^date\b/i,
   /^waktu\b/i,
+  /^time\b/i,
+  /^jam\b/i,
   /^kasir\b/i,
   /^cashier\b/i,
+  /^operator\b/i,
+  /^server\b/i,
+  /^staff\b/i,
+  /^meja\b/i,
+  /^table\b/i,
+  /^guest\b/i,
+  /^tamu\b/i,
+  /^pelanggan\b/i,
+  /^customer\b/i,
+  /^pesanan\b/i,
+  /^order\b/i,
+  /^invoice\b/i,
+  /^nota\b/i,
   /^struk\b/i,
   /^receipt\b/i,
+  /^kwitansi\b/i,
   /^terima\s*kasih\b/i,
   /^thank\b/i,
+  /^selamat\s+datang\b/i,
+  /^welcome\b/i,
   /^member\b/i,
   /^poin\b/i,
   /^point\b/i,
+  /^loyalty\b/i,
+  /^redeem\b/i,
   /^npwp\b/i,
   /^telp\b/i,
+  /^tlp\b/i,
+  /^phone\b/i,
+  /^whatsapp\b/i,
+  /^wa\b/i,
   /^jl\.?\s/i,
   /^jalan\s/i,
   /^alamat\b/i,
+  /^address\b/i,
+  /^cabang\b/i,
+  /^outlet\b/i,
+  /^store\b/i,
   /^www\./i,
   /^https?:\/\//i,
   /^instagram\b/i,
   /^@/,
-  /^[-=*_]{3,}$/,
+  /^[-=*_~.]{3,}$/,
 ];
+
+const POLA_TANGGAL_WAKTU =
+  /\b(?:\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}|\d{4}[-/.]\d{1,2}[-/.]\d{1,2})\b|\b\d{1,2}:\d{2}(?::\d{2})?\b|\b\d{1,2}[\s\-/.]*(?:jan(?:uari|uary)?|feb(?:ruari|ruary)?|mar(?:et|ch)?|apr(?:il)?|mei|may|jun(?:i|e)?|jul(?:i|y)?|agu(?:stus)?|agt|ags|aug(?:ust)?|sep(?:t(?:ember)?)?|okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|des(?:ember)?|dec(?:ember)?)[\s\-/.]*\d{2,4}\b|\b(?:jan(?:uari|uary)?|feb(?:ruari|ruary)?|mar(?:et|ch)?|apr(?:il)?|mei|may|jun(?:i|e)?|jul(?:i|y)?|agu(?:stus)?|agt|ags|aug(?:ust)?|sep(?:t(?:ember)?)?|okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|des(?:ember)?|dec(?:ember)?)[\s\-/.]*\d{1,2},?[\s\-/.]*\d{2,4}\b/i;
 
 function rapikanSpasi(teks: string): string {
   return teks.replace(/\s+/g, " ").trim();
@@ -123,6 +242,7 @@ function rapikanSpasi(teks: string): string {
 function abaikanBaris(baris: string): boolean {
   const bersih = rapikanSpasi(baris);
   if (!bersih) return true;
+  if (POLA_TANGGAL_WAKTU.test(bersih)) return true;
   return POLA_ABAIKAN.some((pola) => pola.test(bersih));
 }
 
@@ -141,17 +261,60 @@ export function parseNominal(token: string): number | null {
   return Number.isFinite(angka) ? angka : null;
 }
 
-function ambilHargaDiAkhir(baris: string): { nama: string; harga: number } | null {
-  const cocok = baris.match(
-    /(?:^|\s)(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:\s*[-,*])?\s*$/i
-  );
+type BarisHarga = {
+  namaMentah: string;
+  harga: number;
+  qty: number | null;
+};
+
+const POLA_HARGA_AKHIR =
+  /(?:^|\s)(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i;
+
+function uraiBarisHarga(baris: string): BarisHarga | null {
+  const cocok = baris.match(POLA_HARGA_AKHIR);
   if (!cocok || cocok.index === undefined) return null;
 
-  const harga = parseNominal(cocok[1]);
-  if (harga === null) return null;
+  const hargaAkhir = parseNominal(cocok[1]);
+  if (hargaAkhir === null) return null;
 
-  const nama = rapikanSpasi(baris.slice(0, cocok.index));
-  return { nama, harga };
+  const prefix = baris.slice(0, cocok.index).trim();
+
+  // Pola "NAMA 2 x" + harga di ujung: angka terakhir adalah harga satuan,
+  // sehingga total baris = qty x harga satuan.
+  const qtySebelumHarga = prefix.match(/(?:^|\s)(\d{1,3})\s*[xX×*@]+\s*$/);
+  if (qtySebelumHarga) {
+    const qty = parseInt(qtySebelumHarga[1], 10);
+    if (qty > 0) {
+      const nama = prefix.slice(0, qtySebelumHarga.index).trim();
+      return { namaMentah: nama, harga: hargaAkhir * qty, qty };
+    }
+  }
+
+  // Pola "NAMA 2 x 3.500 7.000": ambil qty dari prefix, pakai total di ujung.
+  const cocokQty = prefix.match(/(?:^|\s)(\d{1,3})\s*[xX×*@]+\s*(?:rp\.?\s*)?[\d.,]+/);
+  let qty = cocokQty ? parseInt(cocokQty[1], 10) : null;
+  if (qty !== null && qty <= 0) qty = null;
+  if (qty === null && /^\d{1,3}$/.test(prefix)) {
+    const angkaQty = parseInt(prefix, 10);
+    if (angkaQty > 0 && angkaQty <= 999) qty = angkaQty;
+  }
+
+  return { namaMentah: prefix, harga: hargaAkhir, qty };
+}
+
+function uraiBarisQtyDiAwal(baris: string): BarisHarga | null {
+  const cocok = baris.match(
+    /^(\d{1,3})\s*[xX×*@]+\s*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?\s+([A-Za-z].*)$/
+  );
+  if (!cocok) return null;
+  const qty = parseInt(cocok[1], 10);
+  const hargaSatuan = parseNominal(cocok[2]);
+  if (!qty || hargaSatuan === null) return null;
+  return {
+    namaMentah: cocok[3],
+    harga: hargaSatuan * qty,
+    qty,
+  };
 }
 
 function bersihkanNamaItem(nama: string): string {
@@ -159,75 +322,107 @@ function bersihkanNamaItem(nama: string): string {
 
   // Hapus barcode / kode angka panjang di awal.
   teks = teks.replace(/^\d{6,}\s+/, "");
-
   // Hapus pola qty x harga: "2 x 3.500", "2x3500", "1 x 12.500".
-  teks = teks.replace(/\b\d{1,3}\s*[xX×*]\s*(?:rp\.?\s*)?[\d.,]+\b/gi, " ");
+  teks = teks.replace(/\b\d{1,3}\s*[xX×*@]+\s*(?:rp\.?\s*)?[\d.,]+\b/gi, " ");
   // Hapus pola qty x saja yang tersisa.
-  teks = teks.replace(/\b\d{1,3}\s*[xX×*]\s*$/i, " ");
+  teks = teks.replace(/\b\d{1,3}\s*[xX×*@]+\s*$/i, " ");
   // Hapus qty berdiri sendiri di akhir (1-2 digit) mis. "AQUA 2".
   teks = teks.replace(/\s+\d{1,2}$/, " ");
-  // Hapus kode pendek di awal seperti "01 " atau "* ".
-  teks = teks.replace(/^[*#\-•\s]+/, "");
-  teks = rapikanSpasi(teks).replace(/[:\-–—]+$/, "").trim();
+  // Hapus kode pendek / simbol di awal.
+  teks = teks.replace(/^[*#\-•|!~\s]+/, "");
+  teks = rapikanSpasi(teks).replace(/[:\-–—|_~]+$/, "").trim();
 
   return teks;
 }
 
-export function parseStruk(teksOcr: string): HasilParseStruk {
-  const barisMentah = teksOcr
-    .split(/\r?\n/)
-    .map((b) => rapikanSpasi(b))
-    .filter(Boolean);
+function parseBarisTotal(baris: string): { nilai: number | null } | null {
+  const cocok = baris.match(
+    /^(grand\s+total|total(?:\s+(?:bayar|belanja|tagihan|pembayaran|akhir|keseluruhan|harga))?|jumlah\s+(?:bayar|belanja|tagihan|pembayaran)|nett?\s+total)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
+  );
+  if (!cocok) return null;
+  const nilai = parseNominal(cocok[2]);
+  return { nilai: nilai !== null && nilai > 0 ? nilai : null };
+}
 
+export function parseStruk(teksOcr: string): HasilParseStruk {
+  const barisMentah = teksOcr.replace(/\r\n?/g, "\n").split("\n");
   const items: ItemStruk[] = [];
   let merchant = "";
   let total: number | null = null;
 
   // Merchant ditebak dari baris awal yang mengandung huruf dan bukan header nomor.
-  for (const baris of barisMentah.slice(0, 6)) {
+  for (const mentah of barisMentah.slice(0, 8)) {
+    const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " "));
+    if (!baris) continue;
     if (abaikanBaris(baris)) continue;
+    if (parseBarisTotal(baris)) continue;
     if (!/[A-Za-z]{3,}/.test(baris)) continue;
-    if (ambilHargaDiAkhir(baris) !== null) continue;
+    if (uraiBarisHarga(baris) !== null) continue;
     merchant = baris
       .replace(/^[*#\-•\s]+/, "")
-      .replace(/[^\w\s.&'-]/g, "")
+      .replace(/[^\w\s.&'/-]/g, "")
       .trim()
       .slice(0, 80);
     if (merchant) break;
   }
 
-  for (const baris of barisMentah) {
-    const bersih = baris.replace(/^[*#\-•\s]+/, "");
-    if (!bersih) continue;
+  let pendingName = "";
+  const merchantBersih = rapikanSpasi(merchant);
 
-    // Deteksi total (tapi abaikan subtotal / grand total? grand total boleh jadi total akhir)
-    if (/^(grand\s*)?total\b/i.test(bersih)) {
-      const angka = bersih.match(/(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})/gi);
-      if (angka?.length) {
-        const nilai = parseNominal(angka[angka.length - 1]);
-        if (nilai !== null) total = nilai;
-      }
+  for (const mentah of barisMentah) {
+    const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " ")).replace(
+      /^[*#\-•\s]+/,
+      ""
+    );
+    if (!baris) continue;
+    // Baris nama toko jangan dianggap nama item.
+    if (merchantBersih && baris === merchantBersih) continue;
+
+    const totalLine = parseBarisTotal(baris);
+    if (totalLine) {
+      if (totalLine.nilai !== null) total = totalLine.nilai;
+      pendingName = "";
       continue;
     }
 
-    if (abaikanBaris(bersih)) continue;
+    if (abaikanBaris(baris)) {
+      pendingName = "";
+      continue;
+    }
 
-    const hasil = ambilHargaDiAkhir(bersih);
-    if (!hasil) continue;
-    if (hasil.harga <= 0 || hasil.harga > 999_999_999_999) continue;
+    const harga = uraiBarisHarga(baris) ?? uraiBarisQtyDiAwal(baris);
+    if (!harga) {
+      // Kemungkinan nama item yang harganya ada di baris berikutnya.
+      if (/[A-Za-z]{2,}/.test(baris) && !/^[\d\s.,:/\-]+$/.test(baris)) {
+        const namaBaris = bersihkanNamaItem(baris);
+        if (namaBaris.length >= 2) {
+          const gabung = pendingName ? `${pendingName} ${namaBaris}` : namaBaris;
+          pendingName = rapikanSpasi(gabung).slice(0, 100);
+        }
+      }
+      continue;
+    }
+    if (harga.harga <= 0 || harga.harga > 999_999_999_999) continue;
 
-    const cocokQty = hasil.nama.match(/\b(\d{1,3})\s*[xX×*]\s*/);
-    const qty = cocokQty ? parseInt(cocokQty[1], 10) : null;
+    const namaBersih = bersihkanNamaItem(harga.namaMentah);
+    let nama = "";
+    if (
+      /[A-Za-z]{2,}/.test(namaBersih) &&
+      !/^[\d\s.,:/\-]+$/.test(namaBersih)
+    ) {
+      nama = namaBersih;
+    } else if (pendingName) {
+      nama = pendingName;
+    } else {
+      continue;
+    }
 
-    const nama = bersihkanNamaItem(hasil.nama);
+    nama = rapikanSpasi(nama).slice(0, 160);
     if (!nama || nama.length < 2) continue;
-    if (!/[A-Za-z]{2,}/.test(nama)) continue;
     if (abaikanBaris(nama)) continue;
 
-    // Nama yang isinya cuma angka / tanggal / kode baris dilewati.
-    if (/^[\d\s.,:/\-]+$/.test(nama)) continue;
-
-    items.push({ nama, jumlah: hasil.harga, qty: qty && qty > 0 ? qty : null });
+    items.push({ nama, jumlah: harga.harga, qty: harga.qty });
+    pendingName = "";
   }
 
   return { merchant, items, total };
@@ -307,6 +502,64 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "torabika",
       "frisian",
       "dancow",
+      "indomi",
+      "pop mie",
+      "sarimi",
+      "supermi",
+      "mie sedap",
+      "le mineral",
+      "cleo",
+      "ade",
+      "teh botol",
+      "teh pucuk",
+      "mizone",
+      "you c",
+      "yakult",
+      "ultramilk",
+      "bear brand",
+      "chitato",
+      "qtela",
+      "taro",
+      "roma",
+      "sari roti",
+      "sariwangi",
+      "fresh tea",
+      "golda",
+      "abc",
+      "indocafe",
+      "white koffie",
+      "nutrisari",
+      "ovaltine",
+      "quaker",
+      "cereal",
+      "sosis",
+      "nugget",
+      "siomay",
+      "bubur",
+      "pecel",
+      "gado",
+      "rendang",
+      "sambal",
+      "saos",
+      "royco",
+      "masako",
+      "sasa",
+      "ladaku",
+      "blue band",
+      "bimoli",
+      "sania",
+      "fortune",
+      "keripik",
+      "kerupuk",
+      "kue",
+      "donat",
+      "boba",
+      "sirup",
+      "marjan",
+      "energen",
+      "makanan",
+      "minuman",
+      "air mineral",
     ],
   },
   {
@@ -340,6 +593,26 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "spbu",
       "shell",
       "pertamina",
+      "dexlite",
+      "goride",
+      "gocar",
+      "grabcar",
+      "grabbike",
+      "maxim",
+      "indrive",
+      "bluebird",
+      "taxi",
+      "krl",
+      "mrt",
+      "lrt",
+      "transjakarta",
+      "trans jakarta",
+      "angkot",
+      "tiket.com",
+      "traveloka",
+      "park",
+      "valet",
+      "ojol",
     ],
   },
   {
@@ -371,6 +644,20 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "biznet",
       "myrepublic",
       "tagihan",
+      "pam",
+      "orbit",
+      "telkomsel",
+      "indosat",
+      "smartfren",
+      "by.u",
+      "elpiji",
+      "disney",
+      "vidio",
+      "canva",
+      "adobe",
+      "icloud",
+      "google one",
+      "microsoft",
     ],
   },
   {
@@ -396,6 +683,23 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "hansaplast",
       "medical",
       "masker medis",
+      "kimia farma",
+      "k24",
+      "guardian",
+      "watsons",
+      "panadol",
+      "bodrex",
+      "promag",
+      "antasida",
+      "mylanta",
+      "enervon",
+      "becom",
+      "imboost",
+      "puskesmas",
+      "laboratorium",
+      "dental",
+      "kacamata",
+      "optik",
     ],
   },
   {
@@ -419,6 +723,17 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "stapler",
       "gunting",
       "lem",
+      "atk",
+      "ukt",
+      "bimbel",
+      "udemy",
+      "coursera",
+      "jilid",
+      "penghapus",
+      "penggaris",
+      "kalkulator",
+      "binder",
+      "klip",
     ],
   },
   {
@@ -438,6 +753,17 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "xbox",
       "netflix",
       "spotify",
+      "xxi",
+      "cgv",
+      "cinepolis",
+      "nonton",
+      "film",
+      "psn",
+      "nintendo",
+      "diamonds",
+      "voucher game",
+      "rekreasi",
+      "tiket masuk",
     ],
   },
   {
@@ -455,6 +781,13 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "akulaku",
       "home credit",
       "adira",
+      "baf",
+      "mega finance",
+      "fif",
+      "indodana",
+      "julo",
+      "spaylater",
+      "shopee paylater",
     ],
   },
   {
@@ -472,6 +805,14 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "ajaib",
       "pluang",
       "tanamduit",
+      "ipos",
+      "stockbit",
+      "gotrade",
+      "pintu",
+      "indodax",
+      "tokocrypto",
+      "bitcoin",
+      "pegadaian",
     ],
   },
   {
@@ -492,6 +833,32 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "lampu",
       "keran",
       "wastafel",
+      "pintu",
+      "jendela",
+      "kunci",
+      "gembok",
+      "bor",
+      "paku",
+      "semen",
+      "pasir",
+      "bata",
+      "kuas",
+      "selang",
+      "stop kontak",
+      "saklar",
+      "genteng",
+      "plafon",
+      "keramik",
+      "closet",
+      "shower",
+      "mesin cuci",
+      "kulkas",
+      "televisi",
+      "gorden",
+      "tirai",
+      "karpet",
+      "keset",
+      "ac",
     ],
   },
   {
@@ -561,6 +928,64 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "magic com",
       "blender",
       "kipas",
+      "kondisioner",
+      "mouthwash",
+      "lotion",
+      "facial wash",
+      "face wash",
+      "toner",
+      "serum",
+      "sunscreen",
+      "bedak",
+      "lipstik",
+      "lipstick",
+      "maskara",
+      "downy",
+      "attack",
+      "daia",
+      "so klin",
+      "mama lemon",
+      "pembersih",
+      "pengkilap",
+      "wipol",
+      "merries",
+      "obat nyamuk",
+      "sedot wc",
+      "plunger",
+      "tempat sampah",
+      "plastik",
+      "kresek",
+      "wadah",
+      "kotak makan",
+      "tumbler",
+      "lap",
+      "guling",
+      "selimut",
+      "kemeja",
+      "jaket",
+      "rok",
+      "dress",
+      "gamis",
+      "hijab",
+      "jilbab",
+      "mukena",
+      "kaus kaki",
+      "slipper",
+      "dompet",
+      "koper",
+      "jam tangan",
+      "aksesoris",
+      "kabel data",
+      "powerbank",
+      "korek",
+      "sunsilk",
+      "head & shoulders",
+      "head and shoulders",
+      "vaseline",
+      "emina",
+      "somethinc",
+      "implora",
+      "pisau",
     ],
   },
 ];

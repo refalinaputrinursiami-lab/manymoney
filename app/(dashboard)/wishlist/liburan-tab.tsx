@@ -542,7 +542,7 @@ export function LiburanTab({ liburan }: Props) {
             <div className="rounded-xl bg-slate-50 p-4 text-sm">
               <p className="font-bold text-slate-800">{hapusTujuan.nama}</p>
               <p className="mt-1 text-xs text-slate-500">
-                {hakusText(hapusTujuan)}
+                {hapusText(hapusTujuan)}
               </p>
             </div>
             <div className="mt-5 flex gap-2">
@@ -572,6 +572,6 @@ export function LiburanTab({ liburan }: Props) {
   );
 }
 
-function hakusText(l: RencanaLiburan): string {
+function hapusText(l: RencanaLiburan): string {
   return `${formatRupiah(l.dana_terkumpul)} dari ${formatRupiah(l.estimasi_biaya)}`;
 }

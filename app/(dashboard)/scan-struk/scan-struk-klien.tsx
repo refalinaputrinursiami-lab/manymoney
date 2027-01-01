@@ -11,7 +11,7 @@ import {
   parseAngkaInput,
   tanggalHariIniWIB,
 } from "@/lib/format";
-import { kompresGambarKeDataUrl } from "@/lib/gambar";
+import { siapkanGambarStruk } from "@/lib/gambar";
 import { parseStruk, parseTanggalStruk, tebakKategori } from "@/lib/struk";
 import { Toast, useNotif } from "@/components/toast";
 import {
@@ -40,9 +40,23 @@ type BarisItem = {
 };
 
 type TesseractWorker = {
-  recognize: (gambar: string) => Promise<{ data: { text: string } }>;
+  recognize: (gambar: string) => Promise<{ data: { text: string; confidence?: number } }>;
+  setParameters: (parameter: Record<string, string | number | boolean>) => Promise<unknown>;
   terminate: () => Promise<unknown>;
 };
+
+function skorKualitasStruk(hasil: ReturnType<typeof parseStruk>): number {
+  let skor = 0;
+  if (hasil.merchant && /[A-Za-z]{3,}/.test(hasil.merchant)) skor += 1;
+  if (hasil.total && hasil.total >= 100) skor += 1;
+  for (const item of hasil.items) {
+    if (item.jumlah >= 100) skor += 1;
+    if (/[A-Za-z]{3,}/.test(item.nama) && /[aAiIuUeEoO]/.test(item.nama)) skor += 1;
+    if (/[=|<>^~{}[\]\\]/.test(item.nama)) skor -= 1;
+  }
+  if (hasil.items.length >= 2) skor += 1;
+  return skor;
+}
 
 type TesseractGlobal = {
   createWorker: (
@@ -131,6 +145,7 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
   const [teksOcr, setTeksOcr] = useState("");
   const [sudahScan, setSudahScan] = useState(false);
   const [merchant, setMerchant] = useState("");
+  const [totalStruk, setTotalStruk] = useState<number | null>(null);
   const [tanggal, setTanggal] = useState(hariIni);
   const [items, setItems] = useState<BarisItem[]>([]);
   const [menyimpan, setMenyimpan] = useState(false);
@@ -141,12 +156,19 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
     () => terpilih.reduce((s, i) => s + parseAngkaInput(i.jumlah), 0),
     [terpilih]
   );
+  const totalSemuaItem = useMemo(
+    () => items.reduce((s, i) => s + parseAngkaInput(i.jumlah), 0),
+    [items]
+  );
+  const selisihTotal =
+    totalStruk !== null && totalStruk > 0 ? totalSemuaItem - totalStruk : null;
 
   function resetHasil() {
     setSudahScan(false);
     setItems([]);
     setTeksOcr("");
     setMerchant("");
+    setTotalStruk(null);
     setError("");
     setTersimpan(0);
   }
@@ -184,7 +206,6 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
     let worker: TesseractWorker | null = null;
 
     try {
-      const gambar = await kompresGambarKeDataUrl(file, 1800, 0.9);
       const Tesseract = await muatTesseract();
       worker = await Tesseract.createWorker("ind+eng", 1, {
         logger: (m) => {
@@ -200,14 +221,53 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
           }
         },
       });
+      await worker.setParameters({
+        tessedit_pageseg_mode: "6",
+        preserve_interword_spaces: "1",
+      });
 
-      const hasil = await worker.recognize(gambar);
-      const teks = hasil.data.text ?? "";
-      setTeksOcr(teks);
+      setProgres("Memperjelas foto struk...");
+      const gambarUtama = await siapkanGambarStruk(file, { maxSisi: 2000, rotasi: 0 });
+      setProgres("Membaca teks struk...");
+      const hasilUtama = await worker.recognize(gambarUtama);
+      const teksUtama = hasilUtama.data.text ?? "";
+      const confUtama = hasilUtama.data.confidence ?? 0;
+      let teksTerbaik = teksUtama;
+      let parsed = parseStruk(teksUtama);
+      let skorTerbaik = skorKualitasStruk(parsed);
+      let confTerbaik = confUtama;
 
-      const parsed = parseStruk(teks);
+      // Kalau hasilnya kosong / tampak kacau (mis. foto miring atau terbalik),
+      // coba beberapa sudut rotasi lalu pilih hasil yang paling meyakinkan.
+      if (parsed.items.length === 0 || skorTerbaik < 4) {
+        for (const rotasi of [90, 180, 270] as const) {
+          setProgres(`Mencoba memutar foto ${rotasi}°...`);
+          const gambarPutar = await siapkanGambarStruk(file, {
+            maxSisi: 2000,
+            rotasi,
+          });
+          const hasilPutar = await worker.recognize(gambarPutar);
+          const teksPutar = hasilPutar.data.text ?? "";
+          const hasilParsePutar = parseStruk(teksPutar);
+          const skorPutar = skorKualitasStruk(hasilParsePutar);
+          const confPutar = hasilPutar.data.confidence ?? 0;
+          if (
+            skorPutar > skorTerbaik ||
+            (skorPutar === skorTerbaik && confPutar > confTerbaik)
+          ) {
+            parsed = hasilParsePutar;
+            teksTerbaik = teksPutar;
+            skorTerbaik = skorPutar;
+            confTerbaik = confPutar;
+          }
+          if (skorTerbaik >= 4) break;
+        }
+      }
+
+      setTeksOcr(teksTerbaik);
       setMerchant(parsed.merchant);
-      const tanggalTerdeteksi = parseTanggalStruk(teks);
+      setTotalStruk(parsed.total);
+      const tanggalTerdeteksi = parseTanggalStruk(teksTerbaik);
       if (tanggalTerdeteksi) setTanggal(tanggalTerdeteksi);
 
       const baris: BarisItem[] = parsed.items.map((item) => ({
@@ -323,6 +383,7 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
     setPratinjau("");
     setNamaFile("");
     setMerchant("");
+    setTotalStruk(null);
     tampilkan("sukses", hasil.pesan ?? "Item struk berhasil disimpan.");
     router.refresh();
   }
@@ -664,6 +725,25 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
               {terpilih.length} dari {items.length} item akan disimpan sebagai pengeluaran
               {merchant.trim() ? ` di ${merchant.trim()}` : ""} tanggal {tanggal}
             </p>
+            {totalStruk !== null && (
+              <p
+                className={`mt-1.5 text-xs font-semibold ${
+                  selisihTotal === 0 ? "text-emerald-600" : "text-amber-600"
+                }`}
+              >
+                {selisihTotal === 0 ? (
+                  <>Sesuai total struk {formatRupiah(totalStruk)}</>
+                ) : (
+                  <>
+                    Total struk terbaca {formatRupiah(totalStruk)} · total semua item{" "}
+                    {formatRupiah(totalSemuaItem)}
+                    {selisihTotal !== null && selisihTotal !== 0
+                      ? ` (selisih ${formatRupiah(Math.abs(selisihTotal))}, periksa lagi item/harga)`
+                      : ""}
+                  </>
+                )}
+              </p>
+            )}
           </div>
           <div className="flex flex-col gap-2 sm:items-end">
             <button
