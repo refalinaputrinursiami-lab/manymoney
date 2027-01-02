@@ -156,7 +156,7 @@ export function parseTanggalStruk(teksOcr: string): string | null {
 
 const POLA_ABAIKAN: RegExp[] = [
   /^(grand\s*)?total\b/i,
-  /^sub\s*total\b/i,
+  /^sub\s*tot\w*\b/i,
   /^(subtotal|total\s+(item|qty|barang|pcs|diskon|hemat|potongan|poin|produk))\b/i,
   /^tunai\b/i,
   /^non\s*tunai\b/i,
@@ -239,6 +239,8 @@ const POLA_ABAIKAN: RegExp[] = [
   /^telp\b/i,
   /^tlp\b/i,
   /^phone\b/i,
+  /^[pf][.,:]?\s*\+?\d/i,
+  /^(?:telp?|tlp|phone|fax|ph)[.,:]?\s*\+?\d/i,
   /^whatsapp\b/i,
   /^wa\b/i,
   /^jl\.?\s/i,
@@ -285,6 +287,8 @@ function rapatkanAngka(teks: string): string {
     if (baru === hasil) break;
     hasil = baru;
   }
+  // OCR sering membaca angka 8 sebagai huruf B pada nominal, mis. "B.400".
+  hasil = hasil.replace(/\bB([.,]\d{3})\b/g, "8$1");
   return hasil;
 }
 
@@ -413,7 +417,7 @@ type BarisTotal = { nilai: number | null; prioritas: number };
 
 function parseBarisTotal(baris: string): BarisTotal | null {
   const cocok = baris.match(
-    /^(grand\s+total|total(?:\s+(?:bayar|belanja|tagihan|pembayaran|akhir|keseluruhan|harga|nett?o?))?|jumlah(?:\s+(?:bayar|belanja|tagihan|pembayaran))?|nett?o?\s+total)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
+    /^(?:\d{1,3}\s+)?(grand\s+total|total(?:\s+(?:bayar|belanja|tagihan|pembayaran|akhir|keseluruhan|harga|nett?o?))?|jumlah(?:\s+(?:bayar|belanja|tagihan|pembayaran))?|nett?o?\s+total)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
   );
   if (!cocok) return null;
   const label = cocok[1].toLowerCase();
@@ -424,7 +428,7 @@ function parseBarisTotal(baris: string): BarisTotal | null {
 
 function parseBarisSubtotal(baris: string): number | null {
   const cocok = baris.match(
-    /^(?:sub\s*total|subtotal)\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
+    /^sub\s*tot\w*\b[\s:.]*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?(?:\s*(?:[.,]?-|,-|[.,*]))?\s*$/i
   );
   if (!cocok) return null;
   const nilai = parseNominal(cocok[1]);
@@ -444,11 +448,16 @@ function parseBarisPenyesuaian(baris: string): {
   nama: string;
   jumlah: number;
 } | null {
-  const teks = rapikanSpasi(baris);
+  let teks = rapikanSpasi(baris).replace(/^[|¦:;!•·~_\-]+/, "").trim();
+  // Buang awalan satu huruf nyasar dari OCR, mis. "J Serv 5%".
+  teks = teks.replace(
+    /^[A-Za-z]\s+(?=(?:biaya\s+)?(?:service|servis|serv|sc|pb|ppn|pajak|tax|vat|gst|diskon|disc|discount|potongan|hemat|voucher|promo|cashback|rebate|pembulatan|rounding|penyesuaian|adjustment|admin(?:istrasi)?|packing|kemasan|ongkir|delivery|fee|charge)\b)/i,
+    ""
+  );
   let jenis: JenisPenyesuaianStruk | null = null;
   let nama = "";
 
-  if (/^(?:biaya\s+)?(?:service|servis)(?:\s+charge)?\b|^sc\b/i.test(teks)) {
+  if (/^(?:biaya\s+)?(?:service|servis|serv)(?:\s+charge)?\b|^sc\b/i.test(teks)) {
     jenis = "service";
     nama = `Service${labelPersen(teks)}`;
   } else if (/^(?:pb\s*\.?\s*[1il]|pbb|ppn|pajak|tax|vat|gst)\b/i.test(teks)) {
@@ -511,7 +520,10 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
 
   // Merchant ditebak dari baris awal yang mengandung huruf dan bukan header nomor.
   for (const mentah of barisMentah.slice(0, 8)) {
-    const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " "));
+    const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " ")).replace(
+      /^[.*#\-•\s:|]+/,
+      ""
+    );
     if (!baris) continue;
     if (abaikanBaris(baris)) continue;
     if (parseBarisTotal(baris)) continue;
@@ -881,14 +893,29 @@ export function gabungkanHasilStruk(
     else if (item.penyesuaian === "pembulatan") rincian.pembulatan += item.jumlah;
   }
 
+  const semuaItems = [...reguler, ...penyesuaian];
+  const jumlahSemua = semuaItems.reduce((s, i) => s + i.jumlah, 0);
   let total = utama.total ?? lain.total ?? null;
+  // Kalau total dari pass acuan beda dengan total pass lain, pilih yang cocok
+  // dengan jumlah seluruh item hasil gabungan (mis. OCR salah baca 92.400
+  // menjadi 52.400 di satu pass, sedangkan pass lain membaca 92.400).
+  const kandidatTotal = [utama.total, lain.total].filter(
+    (t): t is number => t !== null && t > 0
+  );
+  if (
+    (total === null || total !== jumlahSemua) &&
+    jumlahSemua > 0 &&
+    kandidatTotal.includes(jumlahSemua)
+  ) {
+    total = jumlahSemua;
+  }
   if (total === null && rincian.subtotal !== null && penyesuaian.length === 0) {
     total = rincian.subtotal;
   }
 
   return {
     merchant: utama.merchant || lain.merchant,
-    items: [...reguler, ...penyesuaian],
+    items: semuaItems,
     total,
     rincian,
   };
@@ -990,7 +1017,20 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "tango",
       "wafer",
       "lemonia",
+      "lemon",
       "cola",
+      "warung",
+      "resto",
+      "restoran",
+      "kafe",
+      "cafe",
+      "kedai",
+      "rumah makan",
+      "pasta",
+      "cappuccino",
+      "cappucinne",
+      "cheezy",
+      "freezy",
       "roma",
       "sari roti",
       "sariwangi",

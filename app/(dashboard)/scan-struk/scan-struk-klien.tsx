@@ -350,10 +350,11 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
       if (tanggalTerdeteksi) setTanggal(tanggalTerdeteksi);
 
       // Pajak / service / biaya mengikuti kategori yang paling banyak dipakai item.
+      const konteksMerchant = parsed.merchant ? `${parsed.merchant} ` : "";
       const hitungKategori = new Map<string, number>();
       for (const item of parsed.items) {
         if (item.penyesuaian) continue;
-        const id = tebakKategori(item.nama, kategoriPengeluaran);
+        const id = tebakKategori(konteksMerchant + item.nama, kategoriPengeluaran);
         hitungKategori.set(id, (hitungKategori.get(id) ?? 0) + 1);
       }
       let kategoriDominan = "";
@@ -367,7 +368,10 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
 
       const baris: BarisItem[] = parsed.items.map((item) => {
         const negatif = item.jumlah < 0;
-        const kategoriOtomatis = tebakKategori(item.nama, kategoriPengeluaran);
+        const kategoriOtomatis = tebakKategori(
+          konteksMerchant + item.nama,
+          kategoriPengeluaran
+        );
         return {
           key: kunciBaris(),
           nama: item.nama,

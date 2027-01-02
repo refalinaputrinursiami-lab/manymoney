@@ -100,6 +100,94 @@ async function kanvasStruk(
 }
 
 /**
+ * Potong area struk yang terang di antara latar belakang yang lebih gelap.
+ * Hanya dilakukan bila terdeteksi pita terang yang jelas di bagian tengah
+ * foto, supaya struk yang sudah memenuhi frame tidak ikut terpotong.
+ */
+function potongAreaStruk(kanvas: HTMLCanvasElement): HTMLCanvasElement {
+  const ctx = kanvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return kanvas;
+  const W = kanvas.width;
+  const H = kanvas.height;
+  if (W < 80 || H < 80) return kanvas;
+
+  const data = ctx.getImageData(0, 0, W, H).data;
+  const kolom = new Float64Array(W);
+  for (let y = 0; y < H; y++) {
+    let o = y * W * 4;
+    for (let x = 0; x < W; x++, o += 4) {
+      kolom[x] += (data[o] * 77 + data[o + 1] * 150 + data[o + 2] * 29) >> 8;
+    }
+  }
+  for (let x = 0; x < W; x++) kolom[x] /= H;
+
+  // Haluskan profil kecerahan per kolom.
+  const k = Math.max(1, Math.round(W * 0.015));
+  const halus = new Float64Array(W);
+  for (let x = 0; x < W; x++) {
+    const a = Math.max(0, x - k);
+    const b = Math.min(W - 1, x + k);
+    let jumlah = 0;
+    for (let i = a; i <= b; i++) jumlah += kolom[i];
+    halus[x] = jumlah / (b - a + 1);
+  }
+
+  const urut = Array.from(halus).sort((a, b) => a - b);
+  const p90 = urut[Math.min(urut.length - 1, Math.floor(urut.length * 0.9))];
+  const ambang = p90 * 0.85;
+
+  let x0Terbaik = 0;
+  let x1Terbaik = -1;
+  let mulai = -1;
+  for (let x = 0; x <= W; x++) {
+    const terang = x < W && halus[x] >= ambang;
+    if (terang && mulai < 0) mulai = x;
+    if (!terang && mulai >= 0) {
+      const akhir = x - 1;
+      if (akhir - mulai > x1Terbaik - x0Terbaik) {
+        x0Terbaik = mulai;
+        x1Terbaik = akhir;
+      }
+      mulai = -1;
+    }
+  }
+  if (x1Terbaik < x0Terbaik) return kanvas;
+
+  const lebar = x1Terbaik - x0Terbaik + 1;
+  const fraksi = lebar / W;
+  if (fraksi < 0.25 || fraksi > 0.85) return kanvas;
+  if (x0Terbaik < W * 0.04 || x1Terbaik > W * 0.96) return kanvas;
+
+  let dalam = 0;
+  let luar = 0;
+  let nDalam = 0;
+  let nLuar = 0;
+  for (let x = 0; x < W; x++) {
+    if (x >= x0Terbaik && x <= x1Terbaik) {
+      dalam += halus[x];
+      nDalam++;
+    } else {
+      luar += halus[x];
+      nLuar++;
+    }
+  }
+  if (nDalam === 0 || nLuar === 0) return kanvas;
+  if (dalam / nDalam - luar / nLuar < 25) return kanvas;
+
+  const pad = Math.round(W * 0.02);
+  const sx = Math.max(0, x0Terbaik - pad);
+  const kanan = Math.min(W - 1, x1Terbaik + pad);
+  const sw = kanan - sx + 1;
+  const baru = document.createElement("canvas");
+  baru.width = sw;
+  baru.height = H;
+  const ctxBaru = baru.getContext("2d", { willReadFrequently: true });
+  if (!ctxBaru) return kanvas;
+  ctxBaru.drawImage(kanvas, sx, 0, sw, H, 0, 0, sw, H);
+  return baru;
+}
+
+/**
  * Siapkan foto struk untuk OCR:
  * - perbesar struk kecil agar tinggi huruf cukup,
  * - ubah ke grayscale + regangkan kontras,
@@ -118,7 +206,8 @@ export async function siapkanGambarStruk(
 ): Promise<string> {
   const maxSisi = opsi.maxSisi ?? 2000;
   const gaya = opsi.gaya ?? "lokal";
-  const kanvas = await kanvasStruk(file, maxSisi, opsi.rotasi ?? 0);
+  let kanvas = await kanvasStruk(file, maxSisi, opsi.rotasi ?? 0);
+  kanvas = potongAreaStruk(kanvas);
   const ctx = kanvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Canvas tidak tersedia.");
 
