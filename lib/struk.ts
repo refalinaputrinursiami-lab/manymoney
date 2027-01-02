@@ -159,9 +159,13 @@ const POLA_ABAIKAN: RegExp[] = [
   /^sub\s*total\b/i,
   /^(subtotal|total\s+(item|qty|barang|pcs|diskon|hemat|potongan|poin|produk))\b/i,
   /^tunai\b/i,
+  /^non\s*tunai\b/i,
   /^cash\b/i,
   /^kembal(i|ian)\b/i,
   /^change\b/i,
+  /^harga\s+jual\b/i,
+  /^anda\s+hemat\b/i,
+  /^ambil\s+tunai\b/i,
   /^diskon\b/i,
   /^discount\b/i,
   /^potongan\b/i,
@@ -244,6 +248,13 @@ const POLA_ABAIKAN: RegExp[] = [
   /^cabang\b/i,
   /^outlet\b/i,
   /^store\b/i,
+  /^info\b/i,
+  /^layanan\b/i,
+  /^via\b/i,
+  /^sms\b/i,
+  /^w[:.]/i,
+  /^f[:.]/i,
+  /^t[:.]/i,
   /^www\./i,
   /^https?:\/\//i,
   /^instagram\b/i,
@@ -256,6 +267,20 @@ const POLA_TANGGAL_WAKTU =
 
 function rapikanSpasi(teks: string): string {
   return teks.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * OCR kadang memberi spasi setelah pemisah ribuan, mis. "5, 400" atau
+ * "15. 118". Rapatkan kembali agar nominal terbaca utuh.
+ */
+function rapatkanAngka(teks: string): string {
+  let hasil = teks;
+  for (let i = 0; i < 3; i++) {
+    const baru = hasil.replace(/(\d)([.,])\s+(\d{3})\b/g, "$1$2$3");
+    if (baru === hasil) break;
+    hasil = baru;
+  }
+  return hasil;
 }
 
 function abaikanBaris(baris: string): boolean {
@@ -316,6 +341,27 @@ function uraiBarisHarga(baris: string): BarisHarga | null {
   if (qty === null && /^\d{1,3}$/.test(prefix)) {
     const angkaQty = parseInt(prefix, 10);
     if (angkaQty > 0 && angkaQty <= 999) qty = angkaQty;
+  }
+
+  // Pola "NAMA BARANG 1 37500 37,500" (qty, harga satuan, total baris):
+  // buang qty & harga satuan dari nama item.
+  const cocokQtySatuan = prefix.match(
+    /(?:^|\s)(\d{1,3})\s+(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{3,})(?:[.,]\d{2})?\s*$/i
+  );
+  if (cocokQtySatuan) {
+    const qtyBaris = parseInt(cocokQtySatuan[1], 10);
+    const satuan = parseNominal(cocokQtySatuan[2]);
+    if (
+      qtyBaris > 0 &&
+      satuan !== null &&
+      Math.abs(satuan * qtyBaris - hargaAkhir) <=
+        Math.max(50, Math.round(hargaAkhir * 0.01))
+    ) {
+      const nama = prefix.slice(0, cocokQtySatuan.index).trim();
+      if (nama) {
+        return { namaMentah: nama, harga: hargaAkhir, qty: qtyBaris };
+      }
+    }
   }
 
   return { namaMentah: prefix, harga: hargaAkhir, qty };
@@ -381,7 +427,7 @@ function parseBarisSubtotal(baris: string): number | null {
 }
 
 const POLA_NOMINAL_PENYESUAIAN =
-  /(?:^|\s)(?:rp\.?\s*)?(-)?\s*(\d{1,3}(?:[.,]\d{3})+|\d{2,})(?:[.,]\d{2})?(?:\s*(?:,-|[.,*]|-))?\s*$/i;
+  /(?:^|\s)(?:rp\.?\s*)?(\()?\s*(-)?\s*(?:rp\.?\s*)?(\d{1,3}(?:[.,]\d{3})+|\d{2,})(?:[.,]\d{2})?\s*(\))?(?:\s*(?:,-|[.,*]|-))?\s*$/i;
 
 function labelPersen(baris: string): string {
   const cocok = baris.match(/\b(\d{1,2}(?:[.,]\d+)?)\s*%/);
@@ -427,11 +473,14 @@ function parseBarisPenyesuaian(baris: string): {
 
   const cocok = teks.match(POLA_NOMINAL_PENYESUAIAN);
   if (!cocok) return null;
-  const nilai = parseNominal(cocok[2]);
+  const nilai = parseNominal(cocok[3]);
   if (nilai === null || nilai <= 0) return null;
 
+  // Nominal negatif bisa ditulis "-5.000", "5.000-", atau "(5.000)".
   const negatifEksplisit =
-    Boolean(cocok[1]) || /\d\s*-$/.test(cocok[0]) || /^\s*\(.*\)\s*$/.test(teks);
+    Boolean(cocok[2]) ||
+    Boolean(cocok[1] && cocok[4]) ||
+    /\d\s*-$/.test(cocok[0]);
   const jumlah = jenis === "diskon" || negatifEksplisit ? -nilai : nilai;
   return { jenis, nama, jumlah };
 }
@@ -453,6 +502,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
   let urutanBaris = 0;
   let posisiTotal = -1;
   let posisiPenyesuaianTerakhir = -1;
+  let pajakSudahTermasuk = false;
 
   // Merchant ditebak dari baris awal yang mengandung huruf dan bukan header nomor.
   for (const mentah of barisMentah.slice(0, 8)) {
@@ -476,13 +526,18 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
 
   for (const mentah of barisMentah) {
     urutanBaris += 1;
-    const baris = rapikanSpasi(mentah.replace(/\u00a0/g, " ")).replace(
-      /^[*#\-•\s]+/,
-      ""
-    );
+    const baris = rapikanSpasi(
+      rapatkanAngka(mentah.replace(/\u00a0/g, " "))
+    ).replace(/^[.*#\-•\s:]+/, "");
     if (!baris) continue;
     // Baris nama toko jangan dianggap nama item.
     if (merchantBersih && baris === merchantBersih) continue;
+    // Kode toko / nomor telepon panjang (mis. "MANGGA BESAR RAYA/001 0888...")
+    // bukan barang.
+    if (/\b\d{10,}\b/.test(baris)) {
+      pendingName = "";
+      continue;
+    }
 
     const totalLine = parseBarisTotal(baris);
     if (totalLine) {
@@ -500,6 +555,17 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     const subtotalLine = parseBarisSubtotal(baris);
     if (subtotalLine !== null) {
       rincian.subtotal = subtotalLine;
+      pendingName = "";
+      continue;
+    }
+
+    // Baris rincian PPN "DPP= ... PPN= ..." hanya info pajak yang sudah
+    // termasuk dalam harga barang, jangan ditambahkan lagi ke total.
+    if (
+      /^(?:ppn|pajak|tax|vat|gst)\b/i.test(baris) &&
+      /\bdpp\b/i.test(baris)
+    ) {
+      pajakSudahTermasuk = true;
       pendingName = "";
       continue;
     }
@@ -541,7 +607,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
       }
       continue;
     }
-    if (harga.harga <= 0 || harga.harga > 999_999_999_999) continue;
+    if (harga.harga <= 0 || harga.harga > 999_999_999) continue;
 
     const namaBersih = bersihkanNamaItem(harga.namaMentah);
     const tampakQty =
@@ -590,6 +656,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     if (
       selisih > 0 &&
       selisih <= total * 0.5 &&
+      !pajakSudahTermasuk &&
       /\b(ppn|pb\s*\.?\s*[1il]|pajak|tax|service|servis|biaya\s+(?:admin|layanan))\b/i.test(
         teksOcr
       )
@@ -703,6 +770,7 @@ function skorPilihanHasilStruk(h: HasilParseStruk): number {
 function namaItemLayak(nama: string): boolean {
   const teks = rapikanSpasi(nama);
   if (teks.length < 3) return false;
+  if (/^[^A-Za-z0-9]/.test(teks)) return false;
   if (/[=|<>^~{}[\]\\"`;:]/.test(teks)) return false;
   if (/\.\./.test(teks)) return false;
   const token = teks.split(" ").filter(Boolean);
@@ -912,6 +980,11 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "chitato",
       "qtela",
       "taro",
+      "nissin",
+      "tango",
+      "wafer",
+      "lemonia",
+      "cola",
       "roma",
       "sari roti",
       "sariwangi",
@@ -1090,6 +1163,8 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "tolak angin",
       "antangin",
       "hansaplast",
+      "visine",
+      "tetes mata",
       "medical",
       "masker medis",
       "kimia farma",
