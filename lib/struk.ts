@@ -242,7 +242,12 @@ const POLA_ABAIKAN: RegExp[] = [
   /^whatsapp\b/i,
   /^wa\b/i,
   /^jl\.?\s/i,
+  /^jln\.?\s/i,
   /^jalan\s/i,
+  /(?:^|\s)rt[.:]?\s*\d{1,3}\s*[/\\-]\s*[a-z]{1,4}[.:,]?\s*\d{1,3}\b/i,
+  /^[\d.\s]*,\s*\d{5}\b/,
+  /^kode\s*pos\b/i,
+  /^(?:kel|kec|kab|kota|prov|provinsi)\.?\s/i,
   /^alamat\b/i,
   /^address\b/i,
   /^cabang\b/i,
@@ -512,6 +517,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     if (parseBarisTotal(baris)) continue;
     if (parseBarisPenyesuaian(baris)) continue;
     if (!/[A-Za-z]{3,}/.test(baris)) continue;
+    if (!namaItemLayak(baris)) continue;
     if (uraiBarisHarga(baris) !== null) continue;
     merchant = baris
       .replace(/^[*#\-•\s]+/, "")
