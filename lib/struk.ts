@@ -191,12 +191,13 @@ const POLA_ABAIKAN: RegExp[] = [
   /^card\b/i,
   /^kartu\b/i,
   /^transfer\b/i,
-  /^bank\b/i,
+  /^bank\s*(?::|bca|mandiri|bri|bni|permata|cimb|danamon|btn|bsi|jago|mega|panin|maybank|uob|hsbc|ocbc|citibank|btpn|allobank|blu|raya|dki|jateng|jabar|kaltim|sumsel|papua|muamalat|syariah|sea\s*bank)\b/i,
   /^(bca|mandiri|bri|bni|permata|cimb|danamon|btn|bsi)\b/i,
   /^(gopay|ovo|dana|shopeepay|shopee\s*pay|linkaja|isaku|sakuku|flazz|brizzi|tapcash|e-?money)\b/i,
   /^ref\b/i,
   /^trx\b/i,
   /^no\.?\s/i,
+  /^no\.?[\d/-]/i,
   /^nomor\b/i,
   /^tanggal\b/i,
   /^date\b/i,
@@ -338,8 +339,12 @@ function uraiBarisQtyDiAwal(baris: string): BarisHarga | null {
 function bersihkanNamaItem(nama: string): string {
   let teks = rapikanSpasi(nama);
 
+  // Hapus nomor urut daftar seperti "1. " atau "2) ".
+  teks = teks.replace(/^\d{1,2}[.)]\s+/, "");
   // Hapus barcode / kode angka panjang di awal.
   teks = teks.replace(/^\d{6,}\s+/, "");
+  // Hapus qty di awal nama item, mis. "1 Bread Butter Pudding".
+  teks = teks.replace(/^\d{1,2}\s+(?=[A-Za-z])/, "");
   // Hapus pola qty x harga: "2 x 3.500", "2x3500", "1 x 12.500".
   teks = teks.replace(/\b\d{1,3}\s*[xX×*@]+\s*(?:rp\.?\s*)?[\d.,]+\b/gi, " ");
   // Hapus pola qty x saja yang tersisa.
@@ -528,7 +533,9 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
       if (/[A-Za-z]{2,}/.test(baris) && !/^[\d\s.,:/\-]+$/.test(baris)) {
         const namaBaris = bersihkanNamaItem(baris);
         if (namaBaris.length >= 2) {
-          const gabung = pendingName ? `${pendingName} ${namaBaris}` : namaBaris;
+          const barisBernomor = /^\d{1,2}[.)]\s+/.test(baris);
+          const gabung =
+            pendingName && !barisBernomor ? `${pendingName} ${namaBaris}` : namaBaris;
           pendingName = rapikanSpasi(gabung).slice(0, 100);
         }
       }
@@ -537,8 +544,16 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     if (harga.harga <= 0 || harga.harga > 999_999_999_999) continue;
 
     const namaBersih = bersihkanNamaItem(harga.namaMentah);
+    const tampakQty =
+      /^\d[\w\s.,/]*?\s*[xX×*@]\s*(?:rp\.?\s*)?[\d.,]+/i.test(harga.namaMentah) ||
+      /^\d+\s+(?:lusin|pcs|buah|kg|gram|gr|ml|l|liter|pack|bungkus|botol|gelas|porsi|cup|box|dus|sachet)\b/i.test(
+        harga.namaMentah
+      );
     let nama = "";
-    if (
+    if (pendingName && tampakQty) {
+      // Baris "1 lusin x 36.000 Rp 36.000" memakai nama item dari baris sebelumnya.
+      nama = pendingName;
+    } else if (
       /[A-Za-z]{2,}/.test(namaBersih) &&
       !/^[\d\s.,:/\-]+$/.test(namaBersih)
     ) {
@@ -552,6 +567,7 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     nama = rapikanSpasi(nama).slice(0, 160);
     if (!nama || nama.length < 2) continue;
     if (abaikanBaris(nama)) continue;
+    if (!namaItemLayak(nama)) continue;
 
     items.push({ nama, jumlah: harga.harga, qty: harga.qty });
     pendingName = "";
@@ -600,7 +616,208 @@ export function parseStruk(teksOcr: string): HasilParseStruk {
     }
   }
 
+  // Kalau baris "Total" gagal terbaca tapi "Subtotal" terbaca dan tidak ada
+  // pajak/service yang terlihat, anggap subtotal sebagai total struk supaya
+  // pengguna tetap dapat peringatan bila ada item yang terlewat.
+  if (
+    total === null &&
+    rincian.subtotal !== null &&
+    !items.some((i) => i.penyesuaian) &&
+    !/\b(ppn|pb\s*\.?\s*[1il]|pajak|tax|service|servis|biaya\s+(?:admin|layanan))\b/i.test(
+      teksOcr
+    )
+  ) {
+    total = rincian.subtotal;
+  }
+
   return { merchant, items, total, rincian };
+}
+
+// ============================================================
+// Penggabungan hasil beberapa pass OCR (preprocessing berbeda)
+// ============================================================
+
+function normalNamaStruk(nama: string): string {
+  return nama
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function jarakLevenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  let sebelum = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const baris = [i];
+    for (let j = 1; j <= b.length; j++) {
+      const biaya = a[i - 1] === b[j - 1] ? 0 : 1;
+      baris[j] = Math.min(baris[j - 1] + 1, sebelum[j] + 1, sebelum[j - 1] + biaya);
+    }
+    sebelum = baris;
+  }
+  return sebelum[b.length];
+}
+
+function kemiripanNamaStruk(a: string, b: string): number {
+  const na = normalNamaStruk(a);
+  const nb = normalNamaStruk(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const ta = na.split(" ").filter((t) => t.length >= 2);
+  const tb = nb.split(" ").filter((t) => t.length >= 2);
+  const terpakai = new Set<number>();
+  let sama = 0;
+  for (const t of ta) {
+    const idx = tb.findIndex((u, i) => !terpakai.has(i) && u === t);
+    if (idx >= 0) {
+      terpakai.add(idx);
+      sama++;
+    }
+  }
+  const irisan = sama / (ta.length + tb.length - sama || 1);
+  const lev = 1 - jarakLevenshtein(na, nb) / Math.max(na.length, nb.length);
+  return Math.max(irisan, lev);
+}
+
+function skorPilihanHasilStruk(h: HasilParseStruk): number {
+  const itemReguler = h.items.filter((i) => !i.penyesuaian);
+  let skor =
+    itemReguler.length * 100 +
+    (h.total !== null ? 20 : 0) +
+    (h.rincian.subtotal !== null ? 10 : 0) +
+    h.items.length;
+  if (h.total !== null) {
+    const jumlahNilai = h.items.reduce((s, i) => s + i.jumlah, 0);
+    // Hasil yang jumlah itemnya cocok dengan total struk lebih bisa dipercaya.
+    skor += jumlahNilai === h.total ? 150 : -100;
+  }
+  return skor;
+}
+
+/**
+ * Saring nama item hasil OCR dari teks sampah (simbol acak, potongan kata
+ * satu-dua huruf, dsb). Nama barang sah minimal punya satu kata bermakna.
+ */
+function namaItemLayak(nama: string): boolean {
+  const teks = rapikanSpasi(nama);
+  if (teks.length < 3) return false;
+  if (/[=|<>^~{}[\]\\"`;:]/.test(teks)) return false;
+  if (/\.\./.test(teks)) return false;
+  const token = teks.split(" ").filter(Boolean);
+  const tokenLayak = token.filter(
+    (t) => /^[A-Za-z][A-Za-z'&./-]{2,}$/.test(t) && /[aAiIuUeEoO]/.test(t)
+  );
+  if (tokenLayak.length === 0) return false;
+  const tokenSatuHuruf = token.filter(
+    (t) => t.length === 1 && /[A-Za-z]/.test(t)
+  ).length;
+  if (tokenSatuHuruf > 1) return false;
+  const huruf = (teks.match(/[A-Za-z]/g) || []).length;
+  return huruf / teks.replace(/\s/g, "").length >= 0.55;
+}
+
+/**
+ * Gabungkan hasil parse dari dua pass OCR (mis. foto "lembut" dan "lokal").
+ * Item dari pass yang lebih lengkap jadi acuan; item yang hanya terbaca di
+ * pass lain ditambahkan bila belum ada padanannya (nama mirip + nominal sama
+ * dianggap barang yang sama). Total/subtotal yang kosong saling dilengkapi.
+ */
+export function gabungkanHasilStruk(
+  a: HasilParseStruk,
+  b: HasilParseStruk
+): HasilParseStruk {
+  const [utama, lain] =
+    skorPilihanHasilStruk(b) > skorPilihanHasilStruk(a) ? [b, a] : [a, b];
+
+  const reguler: ItemStruk[] = utama.items
+    .filter((i) => !i.penyesuaian)
+    .map((i) => ({ ...i }));
+  const penyesuaian: ItemStruk[] = utama.items
+    .filter((i) => i.penyesuaian)
+    .map((i) => ({ ...i }));
+
+  const dasarReguler = reguler.length;
+
+  const sudahMiripDenganReguler = (item: ItemStruk): boolean => {
+    for (let i = 0; i < reguler.length; i++) {
+      if (kemiripanNamaStruk(reguler[i].nama, item.nama) >= 0.6) return true;
+    }
+    return false;
+  };
+
+  // Kalau pass lain jauh lebih buruk (mis. banyak item sampah), jangan
+  // tambahkan item darinya; cukup pakai total/subtotalnya bila perlu.
+  const lainLayakMenambah =
+    skorPilihanHasilStruk(lain) >= skorPilihanHasilStruk(utama) * 0.5;
+
+  const terpakai = new Set<number>();
+  for (const item of lain.items) {
+    if (item.penyesuaian) continue;
+    if (!lainLayakMenambah) break;
+    if (!item.nama || item.jumlah <= 0) continue;
+
+    // Cocokkan dengan item acuan yang nominalnya sama dan namanya mirip.
+    let indeksCocok = -1;
+    let kemiripanTerbaik = 0;
+    for (let i = 0; i < dasarReguler; i++) {
+      if (terpakai.has(i)) continue;
+      if (reguler[i].jumlah !== item.jumlah) continue;
+      const kemiripan = kemiripanNamaStruk(reguler[i].nama, item.nama);
+      if (kemiripan >= 0.6 && kemiripan > kemiripanTerbaik) {
+        kemiripanTerbaik = kemiripan;
+        indeksCocok = i;
+      }
+    }
+    if (indeksCocok >= 0) {
+      terpakai.add(indeksCocok);
+      continue;
+    }
+    // Nama sama tapi nominal beda (salah baca OCR) atau sudah ditambahkan:
+    // pertahankan versi acuan.
+    if (sudahMiripDenganReguler(item)) continue;
+    if (!namaItemLayak(item.nama)) continue;
+    reguler.push({ ...item });
+  }
+
+  // Penyesuaian (pajak/service/diskon): pakai milik acuan; ambil dari pass
+  // lain hanya untuk jenis yang belum ada.
+  for (const item of lain.items) {
+    if (!item.penyesuaian) continue;
+    if (!lainLayakMenambah) break;
+    if (item.jumlah === 0) continue;
+    if (penyesuaian.some((p) => p.penyesuaian === item.penyesuaian)) continue;
+    penyesuaian.push({ ...item });
+  }
+
+  const rincian: RincianStruk = {
+    subtotal: utama.rincian.subtotal ?? lain.rincian.subtotal ?? null,
+    service: 0,
+    pajak: 0,
+    biaya: 0,
+    diskon: 0,
+    pembulatan: 0,
+  };
+  for (const item of penyesuaian) {
+    if (item.penyesuaian === "service") rincian.service += item.jumlah;
+    else if (item.penyesuaian === "pajak") rincian.pajak += item.jumlah;
+    else if (item.penyesuaian === "biaya") rincian.biaya += item.jumlah;
+    else if (item.penyesuaian === "diskon") rincian.diskon += Math.abs(item.jumlah);
+    else if (item.penyesuaian === "pembulatan") rincian.pembulatan += item.jumlah;
+  }
+
+  let total = utama.total ?? lain.total ?? null;
+  if (total === null && rincian.subtotal !== null && penyesuaian.length === 0) {
+    total = rincian.subtotal;
+  }
+
+  return {
+    merchant: utama.merchant || lain.merchant,
+    items: [...reguler, ...penyesuaian],
+    total,
+    rincian,
+  };
 }
 
 // ============================================================
@@ -728,6 +945,23 @@ const KATA_KUNCI_KATEGORI: { kunci: string; kata: string[] }[] = [
       "kerupuk",
       "kue",
       "donat",
+      "croissant",
+      "pudding",
+      "cream",
+      "creme",
+      "chocolat",
+      "chocolate",
+      "choco",
+      "bread",
+      "pastry",
+      "bakery",
+      "cake",
+      "muffin",
+      "brownies",
+      "waffle",
+      "pancake",
+      "toast",
+      "butter",
       "boba",
       "sirup",
       "marjan",

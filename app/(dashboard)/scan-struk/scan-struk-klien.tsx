@@ -13,6 +13,7 @@ import {
 } from "@/lib/format";
 import { siapkanGambarStruk } from "@/lib/gambar";
 import {
+  gabungkanHasilStruk,
   parseStruk,
   parseTanggalStruk,
   tebakKategori,
@@ -272,39 +273,70 @@ export function ScanStrukKlien({ kategori, hariIni }: Props) {
         preserve_interword_spaces: "1",
       });
 
-      setProgres("Memperjelas foto struk...");
-      const gambarUtama = await siapkanGambarStruk(file, { maxSisi: 2000, rotasi: 0 });
-      setProgres("Membaca teks struk...");
-      const hasilUtama = await worker.recognize(gambarUtama);
-      const teksUtama = hasilUtama.data.text ?? "";
-      const confUtama = hasilUtama.data.confidence ?? 0;
-      let teksTerbaik = teksUtama;
-      let parsed = parseStruk(teksUtama);
-      let skorTerbaik = skorKualitasStruk(parsed);
-      let confTerbaik = confUtama;
+      // Dua pass preprocessing: "lembut" mempertahankan huruf tipis, "lokal"
+      // menonjolkan teks di area bayangan. Hasil parse keduanya digabung supaya
+      // item yang terlewat di satu pass tetap terbaca.
+      const bacaDuaPass = async (
+        w: TesseractWorker,
+        rotasi: 0 | 90 | 180 | 270
+      ) => {
+        setProgres(
+          rotasi === 0 ? "Memperjelas foto struk..." : `Mencoba memutar foto ${rotasi}°...`
+        );
+        const gambarLembut = await siapkanGambarStruk(file, {
+          maxSisi: 2000,
+          rotasi,
+          gaya: "lembut",
+        });
+        setProgres("Membaca teks struk...");
+        const hasilLembut = await w.recognize(gambarLembut);
+        const teksLembut = hasilLembut.data.text ?? "";
+        const parseLembut = parseStruk(teksLembut);
+
+        const gambarLokal = await siapkanGambarStruk(file, {
+          maxSisi: 2000,
+          rotasi,
+          gaya: "lokal",
+        });
+        const hasilLokal = await w.recognize(gambarLokal);
+        const teksLokal = hasilLokal.data.text ?? "";
+        const parseLokal = parseStruk(teksLokal);
+
+        const gabungan = gabungkanHasilStruk(parseLembut, parseLokal);
+        const teks =
+          skorKualitasStruk(parseLembut) >= skorKualitasStruk(parseLokal)
+            ? teksLembut
+            : teksLokal;
+        return {
+          parsed: gabungan,
+          teks,
+          skor: skorKualitasStruk(gabungan),
+          conf: Math.max(
+            hasilLembut.data.confidence ?? 0,
+            hasilLokal.data.confidence ?? 0
+          ),
+        };
+      };
+
+      let hasil = await bacaDuaPass(worker, 0);
+      let teksTerbaik = hasil.teks;
+      let parsed = hasil.parsed;
+      let skorTerbaik = hasil.skor;
+      let confTerbaik = hasil.conf;
 
       // Kalau hasilnya kosong / tampak kacau (mis. foto miring atau terbalik),
       // coba beberapa sudut rotasi lalu pilih hasil yang paling meyakinkan.
       if (parsed.items.length === 0 || skorTerbaik < 4) {
         for (const rotasi of [90, 180, 270] as const) {
-          setProgres(`Mencoba memutar foto ${rotasi}°...`);
-          const gambarPutar = await siapkanGambarStruk(file, {
-            maxSisi: 2000,
-            rotasi,
-          });
-          const hasilPutar = await worker.recognize(gambarPutar);
-          const teksPutar = hasilPutar.data.text ?? "";
-          const hasilParsePutar = parseStruk(teksPutar);
-          const skorPutar = skorKualitasStruk(hasilParsePutar);
-          const confPutar = hasilPutar.data.confidence ?? 0;
+          hasil = await bacaDuaPass(worker, rotasi);
           if (
-            skorPutar > skorTerbaik ||
-            (skorPutar === skorTerbaik && confPutar > confTerbaik)
+            hasil.skor > skorTerbaik ||
+            (hasil.skor === skorTerbaik && hasil.conf > confTerbaik)
           ) {
-            parsed = hasilParsePutar;
-            teksTerbaik = teksPutar;
-            skorTerbaik = skorPutar;
-            confTerbaik = confPutar;
+            parsed = hasil.parsed;
+            teksTerbaik = hasil.teks;
+            skorTerbaik = hasil.skor;
+            confTerbaik = hasil.conf;
           }
           if (skorTerbaik >= 4) break;
         }

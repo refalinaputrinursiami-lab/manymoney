@@ -102,14 +102,22 @@ async function kanvasStruk(
 /**
  * Siapkan foto struk untuk OCR:
  * - perbesar struk kecil agar tinggi huruf cukup,
- * - ubah ke grayscale + hilangkan bayangan dengan normalisasi kontras lokal,
- * - regangkan kontras dan tajamkan tepi huruf.
+ * - ubah ke grayscale + regangkan kontras,
+ * - mode "lokal": hilangkan bayangan dengan normalisasi kontras lokal + penajaman
+ *   (bagus untuk foto dengan bayangan/kontras tidak rata),
+ * - mode "lembut": tanpa normalisasi lokal (lebih akurat untuk struk bersih
+ *   yang hurufnya tipis, karena tidak ada detail yang hilang).
  */
 export async function siapkanGambarStruk(
   file: File,
-  opsi: { maxSisi?: number; rotasi?: 0 | 90 | 180 | 270 } = {}
+  opsi: {
+    maxSisi?: number;
+    rotasi?: 0 | 90 | 180 | 270;
+    gaya?: "lokal" | "lembut";
+  } = {}
 ): Promise<string> {
   const maxSisi = opsi.maxSisi ?? 2000;
+  const gaya = opsi.gaya ?? "lokal";
   const kanvas = await kanvasStruk(file, maxSisi, opsi.rotasi ?? 0);
   const ctx = kanvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) throw new Error("Canvas tidak tersedia.");
@@ -125,39 +133,44 @@ export async function siapkanGambarStruk(
     gray[j] = (data[i] * 77 + data[i + 1] * 150 + data[i + 2] * 29) >> 8;
   }
 
-  // Integral image untuk menghitung rata-rata lokal O(1) per piksel.
-  const sw = W + 1;
-  const integral = new Uint32Array(sw * (H + 1));
-  for (let y = 0; y < H; y++) {
-    let rowSum = 0;
-    const base = y * W;
-    const barisIni = (y + 1) * sw;
-    const barisLalu = y * sw;
-    for (let x = 0; x < W; x++) {
-      rowSum += gray[base + x];
-      integral[barisIni + x + 1] = integral[barisLalu + x + 1] + rowSum;
-    }
-  }
-
-  const radius = Math.max(8, Math.round(Math.min(W, H) / 22));
-  const gain = 2.6;
   const ternormalisasi = new Float32Array(total);
-  for (let y = 0; y < H; y++) {
-    const y0 = Math.max(0, y - radius);
-    const y1 = Math.min(H, y + radius + 1);
-    const barisAtas = y0 * sw;
-    const barisBawah = y1 * sw;
-    const base = y * W;
-    for (let x = 0; x < W; x++) {
-      const x0 = Math.max(0, x - radius);
-      const x1 = Math.min(W, x + radius + 1);
-      const jumlah =
-        integral[barisBawah + x1] -
-        integral[barisAtas + x1] -
-        integral[barisBawah + x0] +
-        integral[barisAtas + x0];
-      const rata = jumlah / ((x1 - x0) * (y1 - y0));
-      ternormalisasi[base + x] = 128 + (gray[base + x] - rata) * gain;
+  if (gaya === "lembut") {
+    // Tanpa normalisasi lokal: cukup pertahankan grayscale asli.
+    for (let i = 0; i < total; i++) ternormalisasi[i] = gray[i];
+  } else {
+    // Integral image untuk menghitung rata-rata lokal O(1) per piksel.
+    const sw = W + 1;
+    const integral = new Uint32Array(sw * (H + 1));
+    for (let y = 0; y < H; y++) {
+      let rowSum = 0;
+      const base = y * W;
+      const barisIni = (y + 1) * sw;
+      const barisLalu = y * sw;
+      for (let x = 0; x < W; x++) {
+        rowSum += gray[base + x];
+        integral[barisIni + x + 1] = integral[barisLalu + x + 1] + rowSum;
+      }
+    }
+
+    const radius = Math.max(8, Math.round(Math.min(W, H) / 22));
+    const gain = 2.6;
+    for (let y = 0; y < H; y++) {
+      const y0 = Math.max(0, y - radius);
+      const y1 = Math.min(H, y + radius + 1);
+      const barisAtas = y0 * sw;
+      const barisBawah = y1 * sw;
+      const base = y * W;
+      for (let x = 0; x < W; x++) {
+        const x0 = Math.max(0, x - radius);
+        const x1 = Math.min(W, x + radius + 1);
+        const jumlah =
+          integral[barisBawah + x1] -
+          integral[barisAtas + x1] -
+          integral[barisBawah + x0] +
+          integral[barisAtas + x0];
+        const rata = jumlah / ((x1 - x0) * (y1 - y0));
+        ternormalisasi[base + x] = 128 + (gray[base + x] - rata) * gain;
+      }
     }
   }
 
@@ -197,13 +210,19 @@ export async function siapkanGambarStruk(
     tmp[i] = ((ternormalisasi[i] - lo) * 255) / span;
   }
 
-  // Unsharp tipis supaya tepi huruf lebih tegas.
+  // Unsharp tipis supaya tepi huruf lebih tegas (khusus mode lokal).
   for (let y = 0; y < H; y++) {
     const base = y * W;
     for (let x = 0; x < W; x++) {
       const idx = base + x;
       let v = tmp[idx];
-      if (x > 0 && x < W - 1 && y > 0 && y < H - 1) {
+      if (
+        gaya === "lokal" &&
+        x > 0 &&
+        x < W - 1 &&
+        y > 0 &&
+        y < H - 1
+      ) {
         const sharp =
           tmp[idx] * 3 - (tmp[idx - 1] + tmp[idx + 1] + tmp[idx - W] + tmp[idx + W]) * 0.5;
         v = sharp <= 0 ? 0 : sharp >= 255 ? 255 : sharp;
